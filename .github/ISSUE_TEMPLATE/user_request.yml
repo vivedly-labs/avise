@@ -1,0 +1,66 @@
+# Three questions. That is the whole design.
+#
+# The other three templates are forms for contributors: Bug report wants a
+# repro and a version, Feature request wants a workaround and five invariant
+# checkboxes, Design change is heavier still. All reasonable, and all of them
+# ask more of a stranger than a stranger owes this project.
+#
+# The person we most need to hear from installed avise, hit something, and
+# turned part of it off. They are not going to read docs/decisions.md to work
+# out whether their complaint needs a new scope kind. They are going to close
+# the tab. So: three questions, two minutes, one required field.
+#
+# Nothing here asks for a version, an OS, or an area. A maintainer who needs
+# those can ask in a comment — and by then there is a conversation to ask
+# inside of, which is the entire point of the template.
+name: User request
+description: You use avise and it got in your way, or did not do what you needed
+title: 'request: '
+labels: [from-user, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Three questions, and no others. You do not need a repro, a version, or
+        a proposed fix, and you do not need to know anything about how avise is
+        built.
+
+        If you would rather file a precise bug or a feature request, those
+        templates are on the chooser you just came from — but do not go hunting
+        for the right form. This one is always an acceptable answer.
+  - type: textarea
+    id: why-installed
+    attributes:
+      label: What did you install avise to fix?
+      description: |
+        The problem you had before avise, in your own words. What were your
+        agents doing to each other?
+      placeholder: |
+        Two Claude Code sessions in separate worktrees kept clobbering the same
+        test file, and I only ever found out at review time.
+    validations:
+      required: true
+  - type: textarea
+    id: turned-off
+    attributes:
+      label: What did you turn off?
+      description: |
+        A hook you uninstalled, strict mode you never enabled, a refusal you
+        overrode until you stopped reading them, a command you stopped running.
+        "Nothing yet" is a real answer and we would rather have it than a blank
+        issue.
+      placeholder: |
+        Removed the pre-commit hook after the second time it blocked a commit I
+        needed to get out. Still have the write hook.
+    validations:
+      required: false
+  - type: textarea
+    id: wanted-instead
+    attributes:
+      label: What did you want instead?
+      description: |
+        What should have happened. A vague answer is fine — "I don't know, it
+        just felt wrong" tells us more than silence, because it says the
+        refusal did not explain itself.
+    validations:
+      required: false
