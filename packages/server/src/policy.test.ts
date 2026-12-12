@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { TOOL_SPECS } from './descriptions.js';
+import { requireArgs, toolNames } from './dispatch.js';
 import { DEFAULT_POLICY, loadPolicy, parsePolicyToml } from './policy.js';
 import { resolvePaths } from './paths.js';
 
@@ -112,30 +112,36 @@ test('ledger path resolution follows flag, then env, then git root', () => {
   }
 });
 
-test('exactly the eight documented tools are exposed, each with a usable description', () => {
-  assert.deepEqual(
-    TOOL_SPECS.map((t) => t.name),
-    [
-      'register_agent',
-      'declare_intent',
-      'claim_scope',
-      'query_scope',
-      'check_conflicts',
-      'announce_done',
-      'set_mission',
-      'get_mission',
-    ],
-  );
+test('exactly the eight referee operations are reachable by name', () => {
+  // The MCP tool schemas used to carry this list, and the assertions that went
+  // with them -- description length, `additionalProperties: false` -- were
+  // about how one client was told to call avise. The list itself is not: an
+  // operation that stops being reachable by name is unreachable, whatever
+  // transport is in front of it.
+  assert.deepEqual(toolNames(), [
+    'register_agent',
+    'declare_intent',
+    'claim_scope',
+    'query_scope',
+    'check_conflicts',
+    'announce_done',
+    'set_mission',
+    'get_mission',
+  ]);
+});
 
-  for (const spec of TOOL_SPECS) {
-    assert.ok(spec.description.length > 120, `${spec.name} needs a description an agent can act on`);
-    assert.equal(spec.inputSchema.type, 'object');
-    assert.equal(spec.inputSchema.additionalProperties, false);
+test('every operation states which arguments it cannot proceed without', () => {
+  // A missing required argument used to reach SQLite as `undefined`, where the
+  // bind was rejected and the caller was told "This is an avise bug" over a
+  // field they had simply not sent.
+  for (const name of toolNames()) {
+    if (name === 'get_mission') continue;
+    assert.throws(
+      () => requireArgs(name, {}),
+      /missing required argument/,
+      `${name} accepts an empty call`,
+    );
   }
-
-  // The read-only tools are the two that must never write.
-  assert.deepEqual(
-    TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
-    ['query_scope', 'check_conflicts', 'get_mission'],
-  );
+  // `get_mission` genuinely takes nothing, and must not be made to demand it.
+  assert.doesNotThrow(() => requireArgs('get_mission', {}));
 });

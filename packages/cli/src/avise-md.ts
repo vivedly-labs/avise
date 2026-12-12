@@ -13,7 +13,7 @@ instead of being discovered at merge time.
 ## Every session
 
 1. \`register_agent\` once, at the start. Keep the \`agent_id\` it returns, and the
-   \`token\` alongside it if you are talking to a server over HTTP.
+   \`token\` alongside it.
 2. \`get_mission\` or read the mission in any \`declare_intent\` reply. It says why
    this work exists and what is explicitly **not** in scope. Read it before you
    form a plan — the non-goals will sometimes stop you planning the wrong thing.

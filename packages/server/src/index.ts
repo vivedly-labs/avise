@@ -1,64 +1,29 @@
-export {
-  backendConfigFor,
-  callTool,
-  createContext,
-  createServer,
-  serveStdio,
-  SERVER_NAME,
-  SERVER_VERSION,
-  type AviseContext,
-  type RelayOptions,
-} from './server.js';
-export {
-  createBackend,
-  LocalBackend,
-  withoutTrailingSlashes,
-  RelayError,
-  RelayMethodUnavailableError,
-  RelayUnreachableError,
-  RELAY_RPC_PREFIX,
-  RemoteBackend,
-  WIRE_METHODS,
-  wireMethod,
-  type ActsAsRule,
-  type BackendConfig,
-  type Exposure,
-  type LedgerBackend,
-  type RelayRequest,
-  type RelayResponse,
-  type RemoteBackendOptions,
-  type WireMethod,
-} from './backend/index.js';
-export {
-  enforceActsAs,
-  handleRelayRpc,
-  isRelayRpcPath,
-  relayArgs,
-  relayMethodOf,
-  type RelayOutcome,
-} from './relay.js';
-export {
-  checkAuth,
-  hashesEqual,
-  hashToken,
-  JOIN_SECRET_NAME,
-  newToken,
-  parseBearer,
-  STDIO_TRUST_NOTE,
-  type AuthOutcome,
-  type AuthRequest,
-  type AuthStore,
-  type BearerResult,
-} from './auth.js';
-export { createRequestHandler, establishJoinToken, readBody } from './http.js';
-export { exposureWarning, isExposedHost } from './bind.js';
-export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
-export {
-  DEFAULT_POLICY,
-  loadPolicy,
-  parsePolicyToml,
-  type Policy,
-} from './policy.js';
+/**
+ * The referee, as a library.
+ *
+ * This package used to serve MCP -- a stdio server for a local agent, and the
+ * same tools over HTTP for a relay. Both are gone: agents now reach avise
+ * through a single unified platform rather than through MCP, so the transport
+ * layer went with it.
+ *
+ * What is left is everything that was never about MCP in the first place, and
+ * which the CLI and the dashboard both depend on:
+ *
+ *  - `AviseTools`, the referee operations themselves -- register, declare,
+ *    claim, query, announce. The verdicts, not the protocol that carried them.
+ *  - the policy file, which decides lease length and the `on_block` posture.
+ *  - path resolution, which finds the repository root and the ledger inside it.
+ *  - the local SQLite backend.
+ *
+ * The package name is now wider than what it holds. Renaming it is a published
+ * -package decision rather than a code one, so it is left alone here and
+ * tracked separately.
+ */
+
+export { createBackend, LocalBackend, type BackendConfig, type LedgerBackend } from './backend/index.js';
+
+export { DEFAULT_POLICY, loadPolicy, parsePolicyToml, type Policy } from './policy.js';
+
 export {
   ensureDbDir,
   findGitRoot,
@@ -66,6 +31,7 @@ export {
   resolvePaths,
   type ResolvedPaths,
 } from './paths.js';
+
 export {
   AviseTools,
   ToolError,

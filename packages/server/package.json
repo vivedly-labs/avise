@@ -13,9 +13,6 @@
       "default": "./dist/index.js"
     }
   },
-  "bin": {
-    "avise-server": "dist/bin.js"
-  },
   "files": [
     "dist",
     "README.md",
@@ -28,8 +25,7 @@
   },
   "dependencies": {
     "@avise/core": "0.1.2",
-    "@avise/ledger": "0.1.2",
-    "@modelcontextprotocol/sdk": "^1.12.0"
+    "@avise/ledger": "0.1.2"
   },
   "license": "Apache-2.0",
   "repository": {

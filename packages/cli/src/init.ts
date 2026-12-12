@@ -33,76 +33,15 @@ export interface InitResult {
   noop: boolean;
 }
 
-/** The MCP server entry avise writes into each agent's config. */
-export function serverEntry(dbPath: string): {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-} {
-  // Prefer the server we were installed alongside, so a clone works with no
-  // publish step. Fall back to the published package name.
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    resolve(here, '..', '..', 'server', 'dist', 'bin.js'),
-    resolve(here, '..', 'node_modules', '@avise', 'server', 'dist', 'bin.js'),
-  ];
-  try {
-    const require = createRequire(import.meta.url);
-    candidates.unshift(require.resolve('@avise/server/dist/bin.js'));
-  } catch {
-    // not resolvable from here; the path candidates still apply
-  }
-
-  for (const candidate of candidates) {
-    if (fileExists(candidate)) {
-      return { command: 'node', args: [candidate, '--db', dbPath] };
-    }
-  }
-  return { command: 'npx', args: ['-y', 'avise-server', '--db', dbPath] };
-}
-
-function tomlBlock(dbPath: string): string {
-  const entry = serverEntry(dbPath);
-  const args = entry.args.map((a) => JSON.stringify(a)).join(', ');
-  return [
-    '[mcp_servers.avise]',
-    `command = ${JSON.stringify(entry.command)}`,
-    `args = [${args}]`,
-  ].join('\n');
-}
-
-/** Merges the avise entry into one agent's config, leaving the rest intact. */
-function configureAgent(repoRoot: string, agent: DetectedAgent, dbPath: string): Change {
-  const path = join(repoRoot, agent.configPath);
-
-  if (agent.configFormat === 'toml') {
-    // A full TOML merge is more machinery than this earns. Appending a block
-    // only when absent is honest and reversible, and never rewrites what is
-    // already there.
-    const existing = readText(path);
-    const block = tomlBlock(dbPath);
-    if (existing !== null && /^\s*\[mcp_servers\.avise\]/m.test(existing)) {
-      return { kind: 'unchanged', path, detail: 'already has [mcp_servers.avise]' };
-    }
-    return appendLineIfAbsent(path, block, /^\s*\[mcp_servers\.avise\]/m, '# added by avise init');
-  }
-
-  const result = mergeJsonFile(path, (doc) => {
-    const key = agent.serversKey;
-    const servers =
-      doc[key] && typeof doc[key] === 'object' && !Array.isArray(doc[key])
-        ? (doc[key] as Record<string, unknown>)
-        : {};
-    servers['avise'] = serverEntry(dbPath);
-    doc[key] = servers;
-  });
-  return result;
-}
-
 /**
- * The lowest-friction path in the product: detect the agents installed here,
- * wire avise into each one, write the instructions agents read, and print
- * exactly what changed. Running it twice changes nothing the second time.
+ * The lowest-friction path in the product: create the ledger, write the
+ * instructions agents read, and print exactly what changed. Running it twice
+ * changes nothing the second time.
+ *
+ * It used to wire avise into each detected agent's MCP config, which was most
+ * of what it did. With MCP gone there is nothing to wire: the ledger, AVISE.md
+ * and the hooks are what a repository needs to be ready, and the transport
+ * that reaches them is no longer this command's business.
  */
 export function init(opts: InitOptions = {}): InitResult {
   const cwd = opts.cwd ?? process.cwd();
@@ -122,12 +61,12 @@ export function init(opts: InitOptions = {}): InitResult {
       : { kind: 'created', path: dbPath, detail: 'ledger created' },
   );
 
-  // Agent configs.
+  // Which agents are installed here. Detection used to exist so that avise
+  // could write an MCP server entry into each one's config; nothing is written
+  // to an agent's config now. It is still worth knowing, because it decides
+  // which instruction file gets the include line below, and `avise run` needs
+  // to know what it can launch.
   const detected = detectAgents(repoRoot, opts.home);
-  for (const agent of detected) {
-    const change = configureAgent(repoRoot, agent, dbPath);
-    changes.push({ ...change, detail: `${agent.label}: ${change.detail}` });
-  }
 
   // The instructions agents actually read.
   changes.push(writeIfChanged(join(repoRoot, 'AVISE.md'), AVISE_MD));
@@ -179,10 +118,10 @@ export function renderInit(result: InitResult, strict: boolean): string {
   if (result.detected.length === 0) {
     lines.push('  Detected agents: none.');
     lines.push(
-      '  Nothing was wired up. avise looks for .claude/, CLAUDE.md, .cursor/, .codex/,',
+      '  avise looks for .claude/, CLAUDE.md, .cursor/, .codex/, AGENTS.md or',
     );
-    lines.push('  AGENTS.md or ~/.claude.json. Add the MCP server by hand, or re-run after');
-    lines.push('  installing an agent.');
+    lines.push('  ~/.claude.json. The ledger and AVISE.md are written either way; detection');
+    lines.push('  only decides which instruction file gets the include line.');
   } else {
     lines.push('  Detected agents:');
     for (const agent of result.detected) {
@@ -203,7 +142,8 @@ export function renderInit(result: InitResult, strict: boolean): string {
     lines.push('  Nothing changed — avise was already set up here.');
   } else {
     lines.push(`  Ledger: ${result.dbPath}`);
-    lines.push('  Restart your agent so it picks up the new MCP server.');
+    lines.push('  AVISE.md tells an agent how to coordinate. Nothing was written to your');
+    lines.push('  agent'+String.fromCharCode(39)+'s own config, so there is nothing to restart.');
   }
 
   if (!strict) {

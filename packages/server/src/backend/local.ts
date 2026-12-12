@@ -7,7 +7,7 @@ import type {
   Scope,
 } from '@avise/core';
 import { openLedger, type Agent, type GrantResult, type Intent, type Ledger } from '@avise/ledger';
-import { hashToken, newToken } from '../auth.js';
+import { hashToken, newToken } from '../tokens.js';
 import type { LedgerBackend } from './types.js';
 
 /**
