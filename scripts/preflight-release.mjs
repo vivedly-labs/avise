@@ -34,9 +34,13 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 // similar to 'vite' (see #127), so the CLI ships scoped.
 const CLI_PACKAGE = '@avise/cli';
 
+// @avise/server is deliberately absent. It used to register 'avise-server',
+// the MCP stdio entry point; removing the MCP server removed the only thing
+// that command could launch, so the package now publishes a library and no
+// executable. Listing it here would demand a bin that should not exist, which
+// is the opposite of what this check is for.
 const REQUIRED_BINS = {
   [CLI_PACKAGE]: { avise: 'bin/avise' },
-  '@avise/server': { 'avise-server': 'dist/bin.js' },
 };
 
 const failures = [];
