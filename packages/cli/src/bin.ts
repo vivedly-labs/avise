@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { analyse, changedFiles, render } from './verify.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
@@ -36,6 +38,7 @@ Usage:
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise verify <intent-id> [--range <r>]     did the diff match what was declared
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
   avise mcp [--db <path>]                    serve MCP over stdio, local ledger
@@ -152,6 +155,8 @@ try {
       db: { type: 'string' },
       strict: { type: 'boolean', default: false },
       agent: { type: 'string' },
+      intent: { type: 'string' },
+      range: { type: 'string' },
       file: { type: 'string' },
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
@@ -218,9 +223,17 @@ function withLedger<T>(fn: (ledger: Ledger) => T): T {
   }
 }
 
-function emit(result: { text: string; code: number }): never {
-  const stream = result.code === 0 ? process.stdout : process.stderr;
-  stream.write(`${result.text}\n`);
+function emit(result: { text: string; code: number; stderr?: string }): never {
+  // Diagnostics go to stderr whatever the exit code, and an empty `text` is
+  // printed as nothing rather than as a blank line -- so a command can fail
+  // with an explanation without putting it on stdout.
+  if (result.stderr !== undefined && result.stderr !== '') {
+    process.stderr.write(`${result.stderr}\n`);
+  }
+  if (result.text !== '') {
+    const stream = result.code === 0 ? process.stdout : process.stderr;
+    stream.write(`${result.text}\n`);
+  }
   process.exit(result.code);
 }
 
@@ -448,6 +461,38 @@ switch (command) {
     } else {
       fail(`unknown mission subcommand "${sub}"`, 'Use: avise mission show | avise mission set');
     }
+    break;
+  }
+
+  case 'verify': {
+    const intentId = positionals[1] ?? values.intent;
+    if (intentId === undefined) {
+      fail(
+        'verify needs an intent id',
+        'avise verify <intent-id> [--range <git-range>]. `avise status` lists the open intents.',
+      );
+    }
+    const vPaths = resolvePaths({ ...dbOpt });
+    const changed = changedFiles(
+      (args) =>
+        execFileSync('git', [...args], { cwd: vPaths.repoRoot, encoding: 'utf8' }),
+      values.range ?? null,
+    );
+    emit(
+      withLedger((ledger) => {
+        const report = analyse(ledger, { intent: intentId as string, changed });
+        if (report === null) {
+          return {
+            code: 1,
+            text: '',
+            stderr:
+              `avise: no intent with id ${intentId as string}. ` +
+              'Run `avise status` to list the open ones.',
+          };
+        }
+        return render(ui(), report, Date.now());
+      }),
+    );
     break;
   }
 
