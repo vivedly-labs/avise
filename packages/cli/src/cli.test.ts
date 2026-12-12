@@ -2,12 +2,12 @@ import { openLedger, type Ledger } from '@avise/ledger';
 import { AviseTools, DEFAULT_POLICY, LocalBackend, type Policy } from '@avise/server';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { arbitrate, doctor, guard, intent, missionSet, missionShow, status } from './commands.js';
 import { detectAgents } from './detect.js';
 import { init, renderInit } from './init.js';
 
@@ -680,4 +680,256 @@ test('--help and a bare invocation are unchanged by the version fix', () => {
   const bare = runCli([]);
   assert.equal(bare.status, 2);
   assert.match(bare.stdout, /Usage:/);
+});
+
+// -------------------------------------------------------------- the trailer
+
+/**
+ * The trailer end to end: a real repository, a real commit, a real hook.
+ *
+ * Asserting on the template string would prove nothing. The whole feature is
+ * that `git log --format=%(trailers:key=Avise-Intent)` finds the id, and only
+ * git can say whether the line it wrote counts as a trailer — which is exactly
+ * the thing that silently fails when a hook appends the line into the body.
+ */
+function commitWith(
+  dir: string,
+  message: string,
+  env: Record<string, string> = {},
+): void {
+  writeFileSync(join(dir, `f-${Math.random().toString(36).slice(2)}.txt`), 'x\n', 'utf8');
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', message], {
+    cwd: dir,
+    stdio: 'ignore',
+    env: { ...process.env, ...env },
+  });
+}
+
+function trailerOf(dir: string): string {
+  return execFileSync('git', ['log', '-1', '--format=%(trailers:key=Avise-Intent,valueonly)'], {
+    cwd: dir,
+    encoding: 'utf8',
+  }).trim();
+}
+
+/**
+ * A repo with the trailer hook installed and `avise` resolvable from it.
+ *
+ * The pre-commit guard is removed rather than bypassed. `AVISE_SKIP=1` would
+ * silence it, but that variable is honoured by the trailer hook too -- avise
+ * staying out of a commit means out of all of it -- so skipping the guard that
+ * way would also skip the thing under test. Deleting it isolates the feature
+ * and leaves the skip semantics free to be asserted on their own.
+ *
+ * The shim is a real constraint of the feature, not a test artifact: the hook
+ * shells out to `avise`, exactly as the pre-commit guard does, and both fail
+ * open when it is not on PATH.
+ */
+function trailerRepo(): { dir: string; dispose: () => void; ledger: Ledger; env: Record<string, string> } {
+  const r = repo({ agents: ['.claude/'] });
+  execFileSync('git', ['config', 'user.email', 'a@example.com'], { cwd: r.dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: r.dir, stdio: 'ignore' });
+  init({ cwd: r.dir, home: join(r.dir, 'no-home'), strict: true });
+  rmSync(join(r.dir, '.git', 'hooks', 'pre-commit'), { force: true });
+
+  const bin = join(r.dir, 'fakebin');
+  mkdirSync(bin, { recursive: true });
+  const cli = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+  writeFileSync(
+    join(bin, 'avise'),
+    `#!/bin/sh\nexec node ${JSON.stringify(cli.split('\\').join('/'))} "$@"\n`,
+    'utf8',
+  );
+  chmodSync(join(bin, 'avise'), 0o755);
+
+  const ledger = openLedger(join(r.dir, '.avise', 'ledger.db'));
+  return {
+    dir: r.dir,
+    dispose: r.dispose,
+    ledger,
+    env: {
+      PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env['PATH'] ?? ''}`,
+    },
+  };
+}
+
+test('avise intent prints the open intent, and the trailer form on request', async () => {
+  const r = repo();
+  try {
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+
+    // No open intent yet: exit 1, and nothing at all on stdout. The hook
+    // substitutes stdout into a commit message, so a diagnostic there would be
+    // committed verbatim.
+    const none = intent(ledger, { agent: a });
+    assert.equal(none.code, 1);
+    assert.equal(none.text, '');
+    assert.match(none.stderr ?? '', /no open intent/);
+
+    const declared = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    const id = declared.data.intent_id;
+
+    const bare = intent(ledger, { agent: a });
+    assert.equal(bare.code, 0);
+    assert.equal(bare.text, id, 'the id alone, with nothing to strip');
+
+    const asTrailer = intent(ledger, { agent: a, trailer: true });
+    assert.equal(asTrailer.text, `Avise-Intent: ${id}`);
+
+    // An unknown agent is a failure, not an empty success: a hook that got ''
+    // with exit 0 would write a trailer with no value.
+    const bogus = intent(ledger, { agent: 'not-an-agent' });
+    assert.equal(bogus.code, 1);
+    assert.equal(bogus.text, '');
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('the newest open intent wins when an agent has several', async () => {
+  const r = repo();
+  try {
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+
+    await tools.declareIntent({
+      agent_id: a,
+      summary: 'the older one, never closed',
+      scopes: ['file:old.ts=MODIFY'],
+    });
+    // Same millisecond is possible on a fast machine, so the ordering is only
+    // meaningful with a distinct createdAt.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const newer = await tools.declareIntent({
+      agent_id: a,
+      summary: 'what it is actually doing now',
+      scopes: ['file:new.ts=MODIFY'],
+    });
+
+    assert.equal(
+      intent(ledger, { agent: a }).text,
+      newer.data.intent_id,
+      'stamping the oldest would attribute a commit to work it started and abandoned',
+    );
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('a human commit gets no trailer, and is not warned about', () => {
+  const r = trailerRepo();
+  try {
+    r.ledger.close();
+    commitWith(r.dir, 'a person committing', r.env);
+    assert.equal(trailerOf(r.dir), '', 'avise coordinates agents; it does not police people');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('an agent with no open intent gets no trailer, and the commit still lands', () => {
+  const r = trailerRepo();
+  try {
+    r.ledger.close();
+    commitWith(r.dir, 'agent, nothing declared', { ...r.env, AVISE_AGENT_ID: 'unknown-agent' });
+    assert.equal(trailerOf(r.dir), '');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('an agent commit carries the Avise-Intent trailer, as git sees it', async () => {
+  const r = trailerRepo();
+  try {
+    const tools = new AviseTools(new LocalBackend(r.ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const declared = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+    r.ledger.close();
+
+    commitWith(r.dir, 'wrap the failing call', { ...r.env, AVISE_AGENT_ID: a });
+
+    // git's own parser is the judge. A line appended into the body instead of
+    // the trailer block reads fine to a human and is invisible here, which is
+    // exactly the failure `git interpret-trailers` exists to prevent.
+    assert.equal(trailerOf(r.dir), declared.data.intent_id);
+
+    // And the documented query finds it.
+    const found = execFileSync(
+      'git',
+      ['log', '--grep=Avise-Intent', '--format=%(trailers:key=Avise-Intent,valueonly)'],
+      { cwd: r.dir, encoding: 'utf8' },
+    ).trim();
+    assert.equal(found, declared.data.intent_id);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('the trailer is not stacked twice, and Signed-off-by survives beside it', async () => {
+  const r = trailerRepo();
+  try {
+    const tools = new AviseTools(new LocalBackend(r.ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const declared = await tools.declareIntent({
+      agent_id: a,
+      summary: 'second pass',
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+    r.ledger.close();
+
+    const env = { ...r.env, AVISE_AGENT_ID: a };
+
+    // A message that already carries the trailer and a sign-off. Neither may be
+    // duplicated or dropped.
+    writeFileSync(join(r.dir, 'g.txt'), 'x\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: r.dir, stdio: 'ignore' });
+    execFileSync(
+      'git',
+      [
+        'commit',
+        '-m',
+        `already stamped\n\nAvise-Intent: ${declared.data.intent_id}\nSigned-off-by: Test <a@example.com>`,
+      ],
+      { cwd: r.dir, stdio: 'ignore', env: { ...process.env, ...env } },
+    );
+
+    const body = execFileSync('git', ['log', '-1', '--format=%B'], {
+      cwd: r.dir,
+      encoding: 'utf8',
+    });
+    const occurrences = body.match(/Avise-Intent:/g) ?? [];
+    assert.equal(occurrences.length, 1, 'a rebase or amend must not stack a second copy');
+    assert.match(body, /Signed-off-by: Test/, 'other trailers are added into, not replaced');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('AVISE_SKIP suppresses the trailer too, not just the guard', () => {
+  // One variable means one thing: avise stays out of this commit entirely.
+  // Having it silence the gate but still rewrite the message would be the
+  // worst of both -- a commit the operator asked avise not to touch, touched.
+  const r = trailerRepo();
+  try {
+    r.ledger.close();
+    commitWith(r.dir, 'deliberately unstamped', { ...r.env, AVISE_AGENT_ID: 'x', AVISE_SKIP: '1' });
+    assert.equal(trailerOf(r.dir), '');
+  } finally {
+    r.dispose();
+  }
 });
