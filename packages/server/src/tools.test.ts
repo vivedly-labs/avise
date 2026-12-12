@@ -8,7 +8,7 @@ import { RemoteBackend } from './backend/remote.js';
 import { createRequestHandler, establishJoinToken } from './http.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 import type { AviseContext } from './server.js';
-import { AviseTools } from './tools.js';
+import { AviseTools, ToolError } from './tools.js';
 import { agentAHolds, runToolsSuite, type SuiteHarness } from './tools.shared.js';
 
 /**
@@ -317,6 +317,130 @@ test('moving the authoritative clock past the lease does change the verdict', as
     assert.equal(later.data.verdict, 'warn', 'an hour on, the lease has lapsed');
     assert.equal(later.data.conflicts[0]!.rule, 'lease-expired:mutation-vs-destructive');
     assert.equal(later.data.conflicts[0]!.lease_expired, true);
+  } finally {
+    ledger.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// the blast-radius budget
+// ---------------------------------------------------------------------------
+
+/** Declare and claim `n` distinct file scopes as one agent. */
+async function claimMany(
+  tools: AviseTools,
+  agentId: string,
+  paths: readonly string[],
+): Promise<void> {
+  const scopes = paths.map((f) => `file:${f}=MODIFY`);
+  const intent = await tools.declareIntent({
+    agent_id: agentId,
+    summary: `touch ${scopes.length} files`,
+    scopes,
+  });
+  await tools.claimScope({ agent_id: agentId, intent_id: intent.data.intent_id, scopes });
+}
+
+test('an agent cannot hold more scopes than the repository allows it', async () => {
+  const ledger = openLedger(':memory:');
+  try {
+    const tools = new AviseTools(new LocalBackend(ledger), policy({ maxConcurrentClaims: 3 }));
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+
+    await claimMany(tools, a, ['src/one.ts', 'src/two.ts', 'src/three.ts']);
+
+    const scopes = ['file:src/four.ts=MODIFY'];
+    const intent = await tools.declareIntent({ agent_id: a, summary: 'one more', scopes });
+    await assert.rejects(
+      () => tools.claimScope({ agent_id: a, intent_id: intent.data.intent_id, scopes }),
+      (err: unknown) => {
+        assert.ok(err instanceof ToolError);
+        assert.match(err.message, /over the limit of 3/);
+        // The refusal must not read as a conflict. An agent that mistakes a
+        // budget for a lease it can wait out will retry this forever.
+        assert.match(err.toText(), /budget, not a conflict/);
+        assert.match(err.toText(), /waiting will not clear it/);
+        assert.match(err.toText(), /max_concurrent_claims/, 'and says how to raise it');
+        return true;
+      },
+    );
+
+    // Nothing was granted: a refused claim must not half-apply.
+    const held = ledger.activeScopes().filter((h) => h.agentId === a);
+    assert.equal(held.length, 3);
+  } finally {
+    ledger.close();
+  }
+});
+
+test('re-claiming a scope already held is free, however near the cap', async () => {
+  // Extending a lease is how a long task stays honest. A cap that punished
+  // extension would push agents into letting leases lapse instead, which is
+  // exactly the state the budget exists to prevent.
+  const ledger = openLedger(':memory:');
+  try {
+    const tools = new AviseTools(new LocalBackend(ledger), policy({ maxConcurrentClaims: 2 }));
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    await claimMany(tools, a, ['src/one.ts', 'src/two.ts']);
+
+    const same = ['file:src/one.ts=MODIFY', 'file:src/two.ts=MODIFY'];
+    const intent = await tools.declareIntent({ agent_id: a, summary: 'still working', scopes: same });
+    const again = await tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: same,
+    });
+    assert.equal(again.data.claimed.length, 2, 'at the cap, but adding nothing');
+  } finally {
+    ledger.close();
+  }
+});
+
+test('the budget is per agent, not per repository', async () => {
+  // One agent at its cap must not stop a second agent from working. The point
+  // is to bound one runaway, not to ration the fleet.
+  const ledger = openLedger(':memory:');
+  try {
+    const tools = new AviseTools(new LocalBackend(ledger), policy({ maxConcurrentClaims: 2 }));
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+
+    await claimMany(tools, a, ['src/a1.ts', 'src/a2.ts']);
+    await claimMany(tools, b, ['src/b1.ts', 'src/b2.ts']);
+
+    assert.equal(ledger.activeScopes().filter((h) => h.agentId === a).length, 2);
+    assert.equal(ledger.activeScopes().filter((h) => h.agentId === b).length, 2);
+  } finally {
+    ledger.close();
+  }
+});
+
+test('the default cap is generous enough not to fire during ordinary work', () => {
+  // A guardrail that fires during honest use gets configured away, and then it
+  // is not a guardrail.
+  assert.ok(
+    DEFAULT_POLICY.maxConcurrentClaims >= 25,
+    'a cap an ordinary agent trips is a cap that gets removed',
+  );
+});
+
+test('releasing scopes frees the budget again', async () => {
+  const ledger = openLedger(':memory:');
+  try {
+    const tools = new AviseTools(new LocalBackend(ledger), policy({ maxConcurrentClaims: 2 }));
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+
+    const first = ['file:src/one.ts=MODIFY', 'file:src/two.ts=MODIFY'];
+    const intent = await tools.declareIntent({ agent_id: a, summary: 'first pass', scopes: first });
+    await tools.claimScope({ agent_id: a, intent_id: intent.data.intent_id, scopes: first });
+    await tools.announceDone({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      changeset_summary: 'done with both',
+    });
+
+    // The budget is about what is held now, so announce_done must restore it.
+    await assert.doesNotReject(() => claimMany(tools, a, ['src/three.ts', 'src/four.ts']));
   } finally {
     ledger.close();
   }

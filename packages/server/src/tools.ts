@@ -451,6 +451,36 @@ export class AviseTools {
       );
     }
 
+    // --- the blast-radius budget
+    //
+    // Checked here rather than in `grantClaims` because the cap is policy,
+    // and the ledger does not read policy: it persists what it is told. A
+    // limit enforced in the ledger would also be invisible to the agent,
+    // which gets a refusal it cannot act on.
+    //
+    // Scopes already held are counted in, and re-claiming one the agent
+    // already holds is free: extending a lease is how a long task stays
+    // honest, and a cap that punished extension would push agents into
+    // letting leases lapse instead, which is the opposite of the point.
+    const alreadyHeld = await this.ledger.activeScopes();
+    const mine = new Set(
+      alreadyHeld.filter((h) => h.agentId === agent.id).map((h) => h.scope.normKey),
+    );
+    const after = new Set(mine);
+    for (const scope of scopes) after.add(scope.normKey);
+    const cap = this.policy.maxConcurrentClaims;
+    if (after.size > cap) {
+      const adding = after.size - mine.size;
+      throw new ToolError(
+        `claim refused: ${adding} more scope${adding === 1 ? '' : 's'} would put you at ` +
+          `${after.size}, over the limit of ${cap} this repository allows one agent`,
+        `You already hold ${mine.size}. This is a budget, not a conflict -- no other ` +
+          'agent holds these scopes and waiting will not clear it. Release what you ' +
+          'have finished with by calling announce_done, claim a narrower set, or raise ' +
+          'max_concurrent_claims under [limits] in .avise/policy.toml.',
+      );
+    }
+
     const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
     const granted = await this.ledger.grantClaims({
       agentId: agent.id,
