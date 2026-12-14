@@ -44,17 +44,65 @@ jobs:
       - name: core purity, build, unit tests, integration test
         run: npm test
 
-  # Not a real test — a join point. This is the one context the ruleset names.
+  # The README quickstart, run the way a new user runs it. `test` above proves
+  # the code works in a tree that is already installed and already built, which
+  # is the wrong starting point for the only path that decides whether anybody
+  # ever uses this. If `npm install` breaks on the native module, or `init`
+  # stops detecting agents, or the MCP config it writes is not launchable, every
+  # job above still passes and the project is dead on arrival for everyone who
+  # tries it. The install path is the whole retention story; it must never
+  # silently rot.
+  quickstart:
+    name: quickstart (clean checkout)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Deliberately no `cache: npm`. A warm cache hides exactly the
+      # install-path rot this job exists to catch, and the two minutes a user
+      # will wait starts at a cold `npm install`.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      # The clock starts here, not at the quickstart script, because install
+      # and build are part of what the README asks a stranger to sit through.
+      - name: Start the clock
+        run: echo "AVISE_QUICKSTART_STARTED_AT=$(date +%s%3N)" >> "$GITHUB_ENV"
+
+      # `npm install`, as the README says — not `npm ci`. Resolving the tree
+      # from package.json is part of the path being tested, and a lockfile that
+      # no longer resolves is a failure a user would hit on line one.
+      - name: Install
+        run: npm install
+
+      - name: Build
+        run: npm run build
+
+      # init into a throwaway repo, declare, claim, collide, assert the block,
+      # and assert the whole thing fitted in two minutes.
+      - name: Quickstart
+        run: node scripts/quickstart.mjs
+
+  # Not a real test — a join point. This is the one context the ruleset names,
+  # so jobs can be added here without anyone editing repository settings.
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, quickstart]
     if: always()
     steps:
       - name: Fail unless every required job succeeded
         run: |
           echo "test: ${{ needs.test.result }}"
-          if [ "${{ needs.test.result }}" != "success" ]; then
+          echo "quickstart: ${{ needs.quickstart.result }}"
+          failed=0
+          [ "${{ needs.test.result }}" = "success" ] || failed=1
+          [ "${{ needs.quickstart.result }}" = "success" ] || failed=1
+          if [ "$failed" = 1 ]; then
             echo "::error::ci-gate failed: a required job did not succeed."
             exit 1
           fi

@@ -319,7 +319,14 @@ test('a relay-backed dash offers no arbitration, and says why', async () => {
   });
   running.push(dash);
 
-  assert.ok(dash.banner.includes('http://relay.invalid:7391'));
+  const showingLine = dash.banner
+    .split('\n')
+    .find((line) => line.trimStart().startsWith('showing '));
+  assert.ok(showingLine, 'the banner should identify the displayed relay');
+  assert.equal(
+    new URL(showingLine.trim().slice('showing '.length)).origin,
+    'http://relay.invalid:7391',
+  );
   assert.match(dash.banner, /Arbitration is not offered against a relay/);
   assert.match(dash.banner, /avise arbitrate/);
 

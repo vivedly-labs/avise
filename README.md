@@ -316,6 +316,7 @@ silently. `avise init --strict` seeds the usual suspects. Which to reach for:
 | `packages/dash` | the read-only fleet view, and the activity model derived from the log. **No dependencies at all** — the view must never sit in the referee's path. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates, and the asymmetry between them. |
 
+What avise will never be, as commitments: [`docs/SCOPE.md`](docs/SCOPE.md).
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
 Strict mode, the hooks and the override rate: [`docs/enforcement.md`](docs/enforcement.md).
 Auditing the event log: [`docs/audit.md`](docs/audit.md).
@@ -347,6 +348,8 @@ the latest commit.
 
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — claiming work, the slash commands, what
   gets a change rejected
+- [`docs/SCOPE.md`](docs/SCOPE.md) — the four lines a change must not cross, and
+  what to do instead of crossing one
 - [`docs/governance.md`](docs/governance.md) — how `main` is protected, what the
   bots do, and what the protection does not cover
 - [`docs/governance-runbook.md`](docs/governance-runbook.md) — step-by-step setup

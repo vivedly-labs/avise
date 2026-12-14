@@ -1,0 +1,152 @@
+# Is this project still shipping?
+#
+# Nothing else here would notice it going quiet. `lifecycle` prunes stale
+# issues, `governance-drift` watches the settings, `quickstart` watches the
+# install path, and every one of them keeps passing on a repository that has
+# published nothing for a month.
+#
+# Public cadence is how a stranger decides whether a project is alive. Three
+# weeks with no release reads as abandoned whatever the commit log says, and
+# for a pre-alpha somebody is being asked to install *underneath* their agents,
+# that reading is fatal. The failure mode is not neglect — it is that nobody is
+# counting. So something counts.
+#
+# This job never fails. The issue it files is the signal; a scheduled run that
+# goes red every morning until someone cuts a release only teaches people to
+# ignore a red Actions tab. And it files nothing automatically beyond that
+# issue: releasing stays a human cutting a tag, through the environment wait
+# timer in release.yml.
+name: release-cadence
+
+on:
+  schedule:
+    - cron: '19 9 * * *'
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: 'Days without a release before this files an issue'
+        required: false
+        default: '10'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cadence
+  cancel-in-progress: false
+
+jobs:
+  cadence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read      # read the releases
+      issues: write       # file, comment on, and close the cadence issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Measure the gap since the last release
+        id: cadence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AVISE_RELEASE_MAX_DAYS: ${{ inputs.max_days || '10' }}
+        run: |
+          set -euo pipefail
+          node scripts/github/check-release-cadence.mjs | tee /tmp/cadence.txt
+          {
+            echo '### Release cadence'
+            echo
+            echo '```'
+            cat /tmp/cadence.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: File, escalate, or close the cadence issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.cadence.outputs.state }}
+          DAYS: ${{ steps.cadence.outputs.days }}
+          TAG: ${{ steps.cadence.outputs.tag }}
+          MAX_DAYS: ${{ inputs.max_days || '10' }}
+        run: |
+          set -euo pipefail
+
+          # One fixed title, so there is only ever one cadence issue no matter
+          # how the threshold or the wording moves. A title carrying the day
+          # count would file a fresh issue every time the count changed.
+          TITLE="Release cadence has lapsed"
+          EXISTING=$(gh issue list --label "area/ci" --state open \
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+
+          if [ "$STATE" = "ok" ]; then
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body "Cadence is back: \`$TAG\` shipped $DAYS day(s) ago, inside the $MAX_DAYS-day window. Closing — this will reopen itself as a new issue if the gap returns."
+              gh issue close "$EXISTING" --reason completed
+              echo "Closed #$EXISTING."
+            else
+              echo "Cadence is fine and there is no open issue. Nothing to do."
+            fi
+            exit 0
+          fi
+
+          BODY=/tmp/body.md
+          if [ "$STATE" = "never" ]; then
+            {
+              echo "This repository has published **no releases at all**, so there is no cadence to measure yet."
+              echo
+              echo "That is a reasonable state for a pre-alpha on day one and a bad one by month three. Somebody evaluating avise reads the Releases page before the commit log, and an empty one says the project has never shipped — which, until a tag goes up, is accurate."
+              echo
+              echo "Cutting the first release is a tag push; \`release.yml\` does the rest over OIDC, and the \`release\` environment's wait timer is the abort window:"
+              echo
+              echo '```sh'
+              echo '# after the version in all five packages and the workspace root agree'
+              echo 'git tag -s v0.1.0 -m v0.1.0 && git push origin v0.1.0'
+              echo '```'
+            } > "$BODY"
+          else
+            {
+              echo "The last release was \`$TAG\`, **$DAYS days ago**. The threshold is $MAX_DAYS days."
+              echo
+              echo "This is not a demand to ship something. It is a note that the project has gone quiet in public, which is the thing nobody notices from inside: the commits keep coming, the Releases page does not move, and a stranger reads the second one."
+              echo
+              echo "Three ways to close this honestly:"
+              echo
+              echo "1. Cut a release — a signed tag push, and \`release.yml\` handles the rest."
+              echo "2. Say why not. A comment saying the next release waits on something specific turns silence into a decision, and that is worth as much as a tag."
+              echo "3. If $MAX_DAYS days is the wrong window for where this project is, change it in \`.github/workflows/release-cadence.yml\` deliberately — do not let the job rot into noise that gets muted."
+            } > "$BODY"
+          fi
+
+          {
+            echo
+            echo "---"
+            echo
+            echo "_Filed by [release-cadence](${{ github.server_url }}/${{ github.repository }}/blob/main/.github/workflows/release-cadence.yml). Closes itself when a release ships._"
+            echo "_Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}_"
+          } >> "$BODY"
+
+          if [ -n "$EXISTING" ]; then
+            # Daily comments on a known problem are how a signal becomes noise,
+            # so only escalate on each further multiple of the threshold: day
+            # 20, day 30, and so on.
+            # The "never" state has no day count, so it never escalates: one
+            # issue saying nothing has ever shipped is the whole message.
+            if [ -z "${DAYS:-}" ]; then
+              echo "#$EXISTING is already open, and there is still nothing to count from."
+            elif [ "$((DAYS % MAX_DAYS))" -eq 0 ]; then
+              gh issue comment "$EXISTING" --body-file "$BODY"
+              echo "Escalated #$EXISTING at $DAYS days."
+            else
+              echo "#$EXISTING is already open; not commenting at $DAYS days."
+            fi
+          else
+            gh issue create --title "$TITLE" \
+              --label "area/ci" --label "lifecycle/frozen" \
+              --body-file "$BODY"
+          fi
+
+          echo "::warning::$TITLE — see the issue this run just filed or updated."

@@ -12,6 +12,14 @@ Fixes #
 - [ ] `npm test` passes locally
 - [ ] New or changed behaviour has a test that fails without this change
 
+## Scope
+
+<!-- docs/SCOPE.md states four commitments: avise is not an orchestrator, not a
+     merge tool, has no LLM in the referee, and generates no plans. Crossing one
+     of those needs a Design change issue first, not a pull request. -->
+
+- [ ] This does not cross a line in [`docs/SCOPE.md`](../docs/SCOPE.md) — or it does, and an accepted design-change issue says so
+
 ## Checklist
 
 - [ ] `packages/core` still has no filesystem, network, or database import

@@ -745,6 +745,52 @@ commonest causes of a surprising refusal.
 Exit `0` and no event, because asking is not writing: a question must not
 move the override rate that exists to explain it.
 
+## 33. Three guardrails, and the reason there are only three
+
+**Decision.** `docs/SCOPE.md` states the four lines avise will not cross as
+commitments, and the pull request template asks the author whether a change
+crosses one. CI runs the README quickstart from a clean checkout — install,
+build, `init` into a throwaway repo, declare, claim, collide, assert the
+block — and fails if it breaks or takes longer than two minutes. A scheduled
+job files an issue when nothing has been released for ten days. Nothing else.
+
+**Why these three.** Each covers a failure this repository could not otherwise
+see. Scope creep: the checks here count tools, kinds, operations and
+dependencies, so they catch the *numeric* limits moving and say nothing about
+the architectural ones — and a request to cross one always arrives looking
+reasonable. Install rot: every test runs against a tree that is already
+installed and built, so `npm install` breaking on the native module, or `init`
+writing a config that cannot launch, is invisible until it has already cost
+every new user. Silence: cadence is how a stranger reads aliveness, and the
+reason a project goes quiet is never a decision — it is that nobody was
+counting.
+
+**Why the scope question is a checkbox and not a check.** Whether a change
+crosses a line is a judgement. A script attempting it would either block
+legitimate work or pass everything, and the second is worse because it looks
+like coverage. The checkbox puts the question in front of the one person who
+already knows the answer.
+
+**Why the quickstart job does not reuse the npm cache.** A warm cache hides
+exactly the install-path rot the job exists to catch, and the two minutes a
+stranger will wait starts at a cold `npm install`. It also uses `npm install`
+rather than `npm ci`, because resolving the tree from `package.json` is part
+of the path being tested.
+
+**Why the cadence job never fails its own run.** The issue is the signal. A
+scheduled job that goes red every morning until somebody ships teaches people
+to ignore a red Actions tab, which costs more than it buys — the same
+reasoning as decision 20, where scanner findings become issues and posture
+findings do not.
+
+**Why there is no fourth.** The repository already carries rulesets, a
+conventions check, an issue-link check, DCO, a governance audit, issue
+lifecycle, CODEOWNERS and dependency review, all maintained by one person.
+Governance that exceeds the attention available to it does not make a project
+safer; it makes every check a little less likely to be read. These three were
+added because each catches something nothing else does, and a fourth has to
+clear the same bar.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is
