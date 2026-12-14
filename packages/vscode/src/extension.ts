@@ -1,7 +1,8 @@
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { AviseClient, type DashSnapshot } from './client.js';
+import { AviseClient, spawnShape, type DashSnapshot } from './client.js';
 import { buildTree, fileHolds, statusBar, type FileHold, type ViewNode } from './view.js';
 
 /**
@@ -253,35 +254,210 @@ async function resolveConflict(conflictId?: string): Promise<void> {
   }
 }
 
+/**
+ * What `avise agents --json` reports.
+ *
+ * Read from the CLI rather than reimplemented here. The alternative is this
+ * file growing its own copy of the recipe table and its own parser for
+ * `.avise/agents.json`, and a second parser for one file is a second answer
+ * waiting to disagree with the first — on the one screen where disagreeing
+ * means launching a process with authority the user did not pick.
+ */
+interface AgentCatalog {
+  readonly installed: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly fidelity: string;
+    readonly modelHints: readonly string[];
+    readonly canUseSubscription: boolean;
+  }>;
+  readonly saved: ReadonlyArray<{
+    readonly name: string;
+    readonly detail: string;
+    readonly note: string | null;
+  }>;
+  readonly trust: ReadonlyArray<{ readonly id: string; readonly describe: string }>;
+  readonly auth: ReadonlyArray<{ readonly id: string; readonly describe: string }>;
+}
+
+async function readCatalog(cwd: string): Promise<AgentCatalog | string> {
+  const cfg = settings();
+  const args = ['agents', '--json'];
+  if (cfg.db !== '') args.push('--db', cfg.db);
+  const shape = spawnShape(cfg.command, args);
+
+  return await new Promise<AgentCatalog | string>((resolve) => {
+    execFile(
+      shape.file,
+      shape.args,
+      // No shell: `command` comes from a settings file, and the arguments are
+      // fixed flags. There is nothing here for a shell to reinterpret, so
+      // there is no reason to invite one.
+      { cwd, shell: false, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err !== null) {
+          resolve(
+            (err as NodeJS.ErrnoException).code === 'ENOENT'
+              ? 'the avise command was not found. Install it with "npm i -g @avise/cli", or set avise.path.'
+              : `avise agents failed: ${err.message}`,
+          );
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout) as AgentCatalog);
+        } catch {
+          resolve('avise agents --json did not return JSON. Is @avise/cli up to date?');
+        }
+      },
+    );
+  });
+}
+
+/**
+ * Launch an agent, asking the same questions the terminal launcher asks.
+ *
+ * Which agent, which model, what it may do and which credential it pays
+ * with — the four that decide what is about to start — plus the prompt. The
+ * two that are easiest to get wrong without noticing are trust and
+ * credential, so neither has a silent default here: an `ANTHROPIC_API_KEY`
+ * left in the environment outranks a Claude subscription with no prompt and
+ * no error until the bill or an "Invalid API key".
+ *
+ * A saved setup answers the first four in one pick, which is the whole
+ * reason they exist.
+ */
 async function runAgent(): Promise<void> {
   const root = workspaceRoot();
   if (root === null) return;
 
-  const prompt = await vscode.window.showInputBox({
-    title: 'Run an agent here',
-    prompt: 'What should it do? avise launches it, refereed, and watches it.',
-    placeHolder: 'add retry handling to the payment client',
-    validateInput: (v) => (v.trim() === '' ? 'An agent needs something to do.' : null),
-  });
-  if (prompt === undefined || prompt.trim() === '') return;
+  const catalog = await readCatalog(root);
+  if (typeof catalog === 'string') {
+    void vscode.window.showErrorMessage(`avise: ${catalog}`);
+    return;
+  }
+  if (catalog.installed.length === 0) {
+    void vscode.window.showErrorMessage(
+      'avise: no agent CLI was found on PATH. Install claude or codex.',
+    );
+    return;
+  }
 
+  // ------------------------------------------------------- which agent
+  interface Choice extends vscode.QuickPickItem {
+    readonly setup?: string;
+    readonly agentId?: string;
+  }
+  const choices: Choice[] = [];
+  if (catalog.saved.length > 0) {
+    choices.push({ label: 'Saved', kind: vscode.QuickPickItemKind.Separator });
+    for (const setup of catalog.saved) {
+      choices.push({
+        label: setup.name,
+        description: setup.detail,
+        ...(setup.note === null ? {} : { detail: setup.note }),
+        setup: setup.name,
+      });
+    }
+    choices.push({ label: 'Or start fresh', kind: vscode.QuickPickItemKind.Separator });
+  }
+  for (const agent of catalog.installed) {
+    choices.push({ label: agent.label, description: agent.fidelity, agentId: agent.id });
+  }
+
+  const picked = await vscode.window.showQuickPick(choices, {
+    placeHolder:
+      catalog.saved.length > 0 ? 'Which agent, or which of your setups?' : 'Which agent?',
+    matchOnDescription: true,
+  });
+  if (picked === undefined) return;
+
+  const ask = async (prompt: string): Promise<string | null> => {
+    const text = await vscode.window.showInputBox({
+      title: 'Run an agent here',
+      prompt,
+      placeHolder: 'add retry handling to the payment client',
+      validateInput: (v) => (v.trim() === '' ? 'An agent needs something to do.' : null),
+    });
+    return text === undefined || text.trim() === '' ? null : text.trim();
+  };
+
+  // A saved setup already carries the agent, model, trust and credential.
+  // Asking them again would make the setup slower than not having one.
+  if (picked.setup !== undefined) {
+    const prompt = await ask(`What should "${picked.setup}" do?`);
+    if (prompt === null) return;
+    openAviseTerminal(`avise: ${picked.setup}`, root, ['run', prompt, '--as', picked.setup]);
+    return;
+  }
+
+  const agent = catalog.installed.find((a) => a.id === picked.agentId);
+  if (agent === undefined) return;
+
+  // ------------------------------------------------------------- model
+  const modelItems: vscode.QuickPickItem[] = [
+    { label: "The agent's default", description: 'whatever it picks for itself' },
+    ...agent.modelHints.map((m) => ({ label: m })),
+    { label: 'Another model…', description: 'type its name' },
+  ];
+  const modelPick = await vscode.window.showQuickPick(modelItems, {
+    placeHolder: `Which model should ${agent.label} use?`,
+  });
+  if (modelPick === undefined) return;
+  let model: string | null = null;
+  if (modelPick.label === 'Another model…') {
+    const typed = await vscode.window.showInputBox({
+      title: 'Model',
+      prompt: `The model name to pass ${agent.label}.`,
+      validateInput: (v) => (v.trim() === '' ? 'Name a model, or press Escape.' : null),
+    });
+    if (typed === undefined || typed.trim() === '') return;
+    model = typed.trim();
+  } else if (modelPick.label !== "The agent's default") {
+    model = modelPick.label;
+  }
+
+  // ------------------------------------------------------------- trust
   const trust = await vscode.window.showQuickPick(
-    [
-      {
-        label: 'edits',
-        description: 'may edit files; refuses to run shell commands',
-        detail: 'The default. Recommended unless you know you need more.',
-      },
-      { label: 'read', description: 'reads and plans only; refuses to write or run anything' },
-      {
-        label: 'all',
-        description: 'may edit files AND run shell commands without asking',
-        detail: 'It will not stop to ask you before running anything.',
-      },
-    ],
+    catalog.trust.map((t) => ({
+      label: t.id,
+      description: t.describe,
+      ...(t.id === 'edits'
+        ? { detail: 'The default. Recommended unless you know you need more.' }
+        : t.id === 'all'
+          ? { detail: 'It will not stop to ask you before running anything.' }
+          : {}),
+    })),
     { placeHolder: 'How much should it be trusted?' },
   );
   if (trust === undefined) return;
+
+  // -------------------------------------------------------- credential
+  let auth = 'inherit';
+  if (agent.canUseSubscription) {
+    const pickedAuth = await vscode.window.showQuickPick(
+      catalog.auth.map((a) => ({
+        label: a.id,
+        description: a.describe,
+        ...(a.id === 'subscription'
+          ? { detail: `Use your ${agent.label} login even if an API key is set in the environment.` }
+          : { detail: 'The default. An API key in your environment wins, and is billed.' }),
+      })),
+      { placeHolder: 'Which credential should it use?' },
+    );
+    if (pickedAuth === undefined) return;
+    auth = pickedAuth.label;
+  }
+
+  const prompt = await ask('What should it do? avise launches it, refereed, and watches it.');
+  if (prompt === null) return;
+
+  // ----------------------------------------------------- remember it?
+  const name = await vscode.window.showInputBox({
+    title: 'Save this setup?',
+    prompt:
+      'Name it to reuse the agent, model, trust and credential next time. Leave empty not to.',
+    placeHolder: 'backend refactorer',
+  });
 
   // A terminal rather than a child process, and that is on purpose: `avise
   // run` is a full-screen view with a keyboard, and reproducing its keys in a
@@ -296,9 +472,15 @@ async function runAgent(): Promise<void> {
   // quote for and nothing to get wrong.
   openAviseTerminal(`avise: ${trust.label}`, root, [
     'run',
-    prompt.trim(),
+    prompt,
+    '--with',
+    agent.id,
     '--trust',
     trust.label,
+    '--auth',
+    auth,
+    ...(model === null ? [] : ['--model', model]),
+    ...(name === undefined || name.trim() === '' ? [] : ['--save-as', name.trim()]),
   ]);
 }
 

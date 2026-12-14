@@ -14,10 +14,17 @@ import {
   describeTrust,
   isAuth,
   isTrust,
+  recipeById,
   TRUST_LEVELS,
   type Auth,
   type Trust,
 } from './agents/recipes.js';
+import {
+  describeProfile,
+  findProfile,
+  loadProfiles,
+  profilesPath,
+} from './agents/profiles.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,7 +37,7 @@ Usage:
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
-  avise agents                               which agent CLIs avise can launch
+  avise agents                               agent CLIs on PATH, and your saved setups
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
@@ -44,7 +51,9 @@ Options:
                 one. It binds 127.0.0.1 and refuses any other host.
   --open        have "avise dash" open your browser too.
   --json        have "avise dash" print one line of JSON instead of a banner,
-                for a program that starts it. Includes the token.
+                for a program that starts it. Includes the token. On
+                "avise agents" it prints the installed agents, their model
+                hints and your saved setups, for another tool to read.
   --with <id>   which agent "avise run" launches: claude or codex. Default: the
                 first one found on PATH. "avise agents" lists them.
   --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
@@ -60,6 +69,13 @@ Options:
                                 account. An ANTHROPIC_API_KEY left in a shell
                                 profile otherwise wins silently, and is billed.
   --model <m>   the model to pass the agent, if it takes one.
+  --save-as <n> remember this launch as a reusable setup called <n>: the agent,
+                the model, the trust level and the credential, but never the
+                prompt. "avise agents" lists them; --as launches one.
+  --as <name>   launch one of the setups saved in .avise/agents.json, which the
+                live view's launcher writes when you name one. It supplies the
+                agent, model, trust and credential; the prompt is still yours.
+                Anything you also pass explicitly wins over the setup.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   -h, --help    show this
   -v, --version show the version
@@ -149,6 +165,8 @@ try {
       for: { type: 'string' },
       with: { type: 'string' },
       cmd: { type: 'string' },
+      as: { type: 'string' },
+      'save-as': { type: 'string' },
       trust: { type: 'string' },
       auth: { type: 'string' },
       model: { type: 'string' },
@@ -222,6 +240,44 @@ switch (command) {
 
   case 'agents': {
     const { available, hint } = describeAvailable();
+    const savedForAgents = loadProfiles(
+      profilesPath(join(resolvePaths({ ...dbOpt }).repoRoot, '.avise')),
+    );
+
+    // One machine-readable listing, so another surface -- the VS Code
+    // extension's launch picker -- can ask the same five questions without
+    // growing its own copy of the recipe table and its own parser for
+    // agents.json. A second parser for one file is a second answer waiting
+    // to disagree with the first.
+    if (values.json === true) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            installed: available.map((a) => ({
+              id: a.recipe.id,
+              label: a.recipe.label,
+              bin: a.bin,
+              fidelity: a.recipe.fidelity,
+              modelHints: a.recipe.modelHints,
+              canUseSubscription: a.recipe.subscriptionLogin !== null,
+            })),
+            saved: savedForAgents.map((profile) => ({
+              name: profile.name,
+              detail: describeProfile(profile, (id) => recipeById(id)?.label ?? null),
+              note: profile.note,
+              trust: profile.trust,
+              uses: profile.uses,
+            })),
+            trust: TRUST_LEVELS.map((t) => ({ id: t, describe: describeTrust(t) })),
+            auth: AUTH_MODES.map((a) => ({ id: a, describe: describeAuth(a) })),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      process.exit(0);
+    }
+
     const out: string[] = [];
     if (available.length === 0) {
       out.push(hint ?? 'No agent CLI was found on PATH.');
@@ -234,6 +290,21 @@ switch (command) {
       }
       out.push('');
       out.push(`  avise run "<prompt>" --with ${available[0]!.recipe.id}`);
+    }
+
+    // The setups come second, because they are a shortcut for the thing
+    // above and meaningless without it.
+    const saved = savedForAgents;
+    if (saved.length > 0) {
+      out.push('');
+      out.push('Setups you have saved here:');
+      for (const profile of saved) {
+        out.push(`  ${profile.name}`);
+        out.push(`    ${describeProfile(profile, (id) => recipeById(id)?.label ?? null)}`);
+        if (profile.note !== null) out.push(`    "${profile.note}"`);
+      }
+      out.push('');
+      out.push(`  avise run "<prompt>" --as "${saved[0]!.name}"`);
     }
     out.push('');
     out.push('Trust levels for --trust:');
@@ -296,6 +367,47 @@ switch (command) {
       );
     }
 
+    // A saved setup, if one was named. Resolved before the flags are read
+    // so an explicit flag can override it: "the setup, but with sonnet" is
+    // the normal way a saved thing gets used, and a setup that could not be
+    // overridden would be a worse version of typing the flags out.
+    const savedPath = profilesPath(join(paths.repoRoot, '.avise'));
+    let fromSetup = null;
+    if (values['save-as'] !== undefined) {
+      if (command === 'watch') {
+        fail(
+          '--save-as remembers an agent being launched, and watch launches none.',
+          'Did you mean: avise run "<prompt>" --save-as "<name>"?',
+        );
+      }
+      if (values['save-as'].trim() === '') {
+        fail('--save-as needs a name', 'avise run "..." --save-as "backend refactorer"');
+      }
+    }
+    if (values.as !== undefined) {
+      if (command === 'watch') {
+        fail(
+          '--as names an agent setup to launch, and watch launches none.',
+          'Did you mean: avise run "<prompt>" --as "<name>"?',
+        );
+      }
+      const all = loadProfiles(savedPath);
+      fromSetup = findProfile(all, values.as);
+      if (fromSetup === null) {
+        fail(
+          all.length === 0
+            ? `no agent setups are saved in ${savedPath}`
+            : `no saved setup called "${values.as}"`,
+          all.length === 0
+            ? 'Save one by naming it in the launcher: avise watch, then n.'
+            : `Saved here: ${all.map((x) => x.name).join(', ')}`,
+        );
+      }
+      // The setup only fills in what was not asked for explicitly.
+      if (values.trust === undefined) trust = fromSetup.trust;
+      if (values.auth === undefined) auth = fromSetup.auth;
+    }
+
     const prompt = positionals.slice(1).join(' ').trim();
     if (command === 'run' && prompt === '' && values.cmd === undefined) {
       fail(
@@ -330,9 +442,25 @@ switch (command) {
                 prompt,
                 trust,
                 auth,
-                ...(values.with !== undefined ? { recipeId: values.with } : {}),
-                ...(values.cmd !== undefined ? { command: values.cmd } : {}),
-                ...(values.model !== undefined ? { model: values.model } : {}),
+                ...(values.with !== undefined
+                  ? { recipeId: values.with }
+                  : fromSetup?.recipeId != null
+                    ? { recipeId: fromSetup.recipeId }
+                    : {}),
+                ...(values.cmd !== undefined
+                  ? { command: values.cmd }
+                  : fromSetup?.command != null
+                    ? { command: fromSetup.command }
+                    : {}),
+                ...(values.model !== undefined
+                  ? { model: values.model }
+                  : fromSetup?.model != null
+                    ? { model: fromSetup.model }
+                    : {}),
+                ...(values['save-as'] !== undefined
+                  ? { saveAs: values['save-as'] }
+                  : {}),
+                ...(fromSetup !== null ? { fromSetupId: fromSetup.id } : {}),
               },
             }
           : {}),

@@ -649,3 +649,81 @@ test('--help and a bare invocation are unchanged by the version fix', () => {
   assert.equal(bare.status, 2);
   assert.match(bare.stdout, /Usage:/);
 });
+
+// -------------------------------------------------------------- saved setups
+
+/**
+ * `--as` is worth running the process for.
+ *
+ * It fails *before* anything is launched or not at all, and the difference
+ * between those two is the whole value: a typo in the name of a setup that
+ * supplies the trust level must not fall through to a default and start an
+ * agent with authority nobody asked for. Only the exit code proves which
+ * happened.
+ */
+test('--as refuses a setup it cannot find, and never launches on a typo', () => {
+  const r = repo();
+  try {
+    mkdirSync(join(r.dir, '.avise'), { recursive: true });
+    writeFileSync(
+      join(r.dir, '.avise', 'agents.json'),
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: 'backend-1',
+            name: 'backend refactorer',
+            recipeId: 'claude',
+            model: 'opus',
+            trust: 'read',
+            auth: 'subscription',
+            note: 'add retry handling',
+            createdAt: 1,
+            lastUsedAt: 1,
+            uses: 2,
+          },
+          // Unreadable: a trust level avise does not define. Dropped rather
+          // than obeyed, and it must not take the list down with it.
+          { name: 'bogus', recipeId: 'claude', trust: 'root', auth: 'inherit' },
+        ],
+      }),
+      'utf8',
+    );
+    init({ cwd: r.dir, home: r.dir });
+
+    const db = ['--db', join(r.dir, '.avise', 'ledger.db')];
+    const typo = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./bin.js', import.meta.url)), 'run', 'do a thing', '--as', 'backnd', ...db],
+      { encoding: 'utf8', cwd: r.dir },
+    );
+    assert.equal(typo.status, 2, 'a typo is a usage error, not a launch');
+    assert.match(typo.stderr, /no saved setup called "backnd"/);
+    // And it says what there is, so the fix does not need a second command.
+    assert.match(typo.stderr, /backend refactorer/);
+    assert.doesNotMatch(typo.stderr, /bogus/, 'an unreadable row is not offered');
+
+    // `watch` launches nothing, so `--as` there is a mistake worth naming
+    // rather than a flag quietly ignored.
+    const onWatch = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./bin.js', import.meta.url)), 'watch', '--as', 'backend refactorer', ...db],
+      { encoding: 'utf8', cwd: r.dir },
+    );
+    assert.equal(onWatch.status, 2);
+    assert.match(onWatch.stderr, /watch launches none/);
+
+    // `avise agents` lists the readable setup and skips the other.
+    const agents = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./bin.js', import.meta.url)), 'agents', ...db],
+      { encoding: 'utf8', cwd: r.dir },
+    );
+    assert.equal(agents.status, 0);
+    assert.match(agents.stdout, /backend refactorer/);
+    assert.match(agents.stdout, /opus · read · subscription/);
+    assert.doesNotMatch(agents.stdout, /bogus/);
+  } finally {
+    r.dispose();
+  }
+});

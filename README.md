@@ -187,7 +187,7 @@ Agents do not have to be started beside avise. They can be started *by* it:
 
 ```bash
 avise run "add retry handling to the payment client"
-avise agents                 # which agent CLIs are installed here
+avise agents                 # agent CLIs on PATH, and your saved setups
 avise run "..." --with codex --trust all
 ```
 
@@ -195,6 +195,82 @@ avise run "..." --with codex --trust all
 the live view with that agent in it. From there `i` sends it another prompt,
 `n` launches a second one, `x` stops a turn, and `1`-`9` switch between
 transcripts — so one terminal supervises the whole fleet.
+
+### Picking an agent: `n`
+
+`n` asks the five questions that decide what you are about to start, on one
+panel rather than down a wizard. Tab walks the fields, the arrows change a
+value, Enter launches:
+
+```
+╭─ launch an agent ───────────────────────────────────────────────────╮
+│     · 2 saved agents — press s to pick one                          │
+│     agent    [ Claude Code ]  Codex   a command of your own         │
+│              full: tool calls, costs and turn boundaries            │
+│   ❯ model    opus                                                   │
+│              try opus, sonnet, haiku — or any model name this agent │
+│              takes; blank uses its default                          │
+│     trust     read  [ edits ]  all                                  │
+│              · may edit files; refuses to run shell commands        │
+│     auth     [ inherit ]  subscription                              │
+│              ▲ ANTHROPIC_API_KEY is set, so Claude Code will use it │
+│              instead of your subscription login — and will bill it. │
+│     prompt   add retry handling to the payment client               │
+│     save as  name it to reuse this setup                            │
+╰─────────────────────────────────────────────────────────────────────╯
+```
+
+Two of those rows always carry their own prose, whatever you are standing on,
+because their cost lands somewhere other than this screen: what the trust
+level permits lands in your repository, and what the credential setting does
+lands on a bill. The credential warning is computed against *this*
+environment — it names the variable that is currently outranking your login,
+never its value.
+
+**a command of your own** is the third agent. Anything that reads a prompt on
+stdin can be driven from this view; avise shows its output verbatim and makes
+no claim to understand it. It is also the one case where `auth` is drawn as
+refused rather than offered — see below.
+
+### Setups you have saved
+
+Name a setup in the `save as` field and avise remembers the agent, the model,
+the trust level and the credential — never the prompt. `n` then opens that
+list first:
+
+```
+╭─ your agents ───────────────────────────────────────────────────────╮
+│   → backend refactorer                                              │
+│       Claude Code · opus · edits · subscription                     │
+│       "add retry handling to the payment client"                    │
+│       4 launches · last used 2h ago                                 │
+│     docs writer                                                     │
+│       ▲ Codex · default model · read · inherit                      │
+│       not on PATH here; install it or pick another                  │
+│     + a new agent…                                                  │
+╰─────────────────────────────────────────────────────────────────────╯
+```
+
+Enter fills the launcher in and puts the cursor on the prompt; it does not
+launch. A setup is a configuration, not a recorded instruction — re-sending
+last week's prompt at a repository that has moved on is how an agent
+confidently undoes work, and nothing should be one keystroke away from it.
+`d` forgets one.
+
+They live in `.avise/agents.json`, which is plain JSON you can edit by hand.
+`.avise/` is gitignored, so they are yours and this machine's rather than the
+repository's — copy the file in if you want a team to share them. A row avise
+cannot read — a trust level it does not define, an agent it cannot find — is
+dropped rather than obeyed, and the rest of the list still loads. From the
+shell, `--as` launches one and `--save-as` writes one:
+
+```bash
+avise run "..." --as "backend refactorer"
+avise run "..." --as "backend refactorer" --model sonnet
+avise run "..." --with codex --trust read --save-as "reviewer"
+```
+
+Anything you pass explicitly wins over the setup.
 
 Agents run headless, in the streaming structured mode they all provide, and
 avise parses that stream. So a pane shows **"Edit  src/payments/index.ts"**
@@ -330,6 +406,16 @@ editor can do is the Explorer: files another agent holds are badged with the
 operation they declared — `MO` for `MODIFY`, `!!` for blocked — with the holder
 and their intent on hover. The claim is next to the file, at the moment you are
 about to open it.
+
+**avise: Run an Agent Here…** asks the same questions the terminal launcher
+asks — which agent, which model, how much to trust it, which credential — and
+offers your saved setups first, so a setup answers all four in one pick. It
+reads them from `avise agents --json` rather than parsing
+`.avise/agents.json` itself: one parser for one file, because a second one is
+a second answer waiting to disagree on the screen where disagreeing means
+starting a process with authority you did not choose. The run itself opens in
+a terminal, since `avise run` is a full-screen view with a keyboard and a
+webview copy of it would be a worse one.
 
 It talks to `avise dash` over loopback rather than opening the ledger itself:
 the ledger needs Node 22.5+ and the editor picks its own Node, not yours.
