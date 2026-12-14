@@ -255,6 +255,29 @@ export function forgetProfile(list: readonly AgentProfile[], id: string): AgentP
   return list.filter((p) => p.id !== id);
 }
 
+/**
+ * Renames one setup, keeping its id, its note and its history.
+ *
+ * Returns null rather than a list when the rename cannot be done, because
+ * both ways it fails need different words from the caller: an empty name is a
+ * typo, and a name another setup already holds is a collision that would
+ * otherwise silently merge two setups into one and destroy the older one's
+ * settings. `rememberProfile` upserts by name on purpose -- that is what
+ * saving over a name means -- so a rename must not reuse it.
+ */
+export function renameProfile(
+  list: readonly AgentProfile[],
+  id: string,
+  name: string,
+): AgentProfile[] | null {
+  const clean = clamp(name, MAX_NAME);
+  if (clean === '') return null;
+  if (!list.some((p) => p.id === id)) return null;
+  const key = normalizeName(clean);
+  if (list.some((p) => p.id !== id && normalizeName(p.name) === key)) return null;
+  return sortProfiles(list.map((p) => (p.id === id ? { ...p, name: clean } : p)));
+}
+
 /** Records a launch from an existing setup, without changing its settings. */
 export function touchProfile(
   list: readonly AgentProfile[],

@@ -24,7 +24,9 @@ import {
   findProfile,
   loadProfiles,
   profilesPath,
+  saveProfiles,
 } from './agents/profiles.js';
+import { setups } from './setups.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,6 +40,7 @@ Usage:
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
   avise agents                               agent CLIs on PATH, and your saved setups
+  avise setups [list]                        list, inspect, rename or remove saved setups
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
@@ -311,6 +314,22 @@ switch (command) {
     for (const t of TRUST_LEVELS) out.push(`  ${t.padEnd(6)} ${describeTrust(t)}`);
     process.stdout.write(`${out.join('\n')}\n`);
     process.exit(0);
+    break;
+  }
+
+  case 'setups': {
+    const paths = resolvePaths({ ...dbOpt });
+    const result = setups(positionals.slice(1), {
+      repoRoot: paths.repoRoot,
+      json: values.json === true,
+      now: Date.now(),
+    }, ui());
+    if (result.next !== undefined) {
+      const path = profilesPath(join(paths.repoRoot, '.avise'));
+      const saveError = saveProfiles(path, result.next);
+      if (saveError !== null) emit({ code: 1, text: `ERROR  ${saveError}` });
+    }
+    emit(result);
     break;
   }
 

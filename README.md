@@ -272,6 +272,20 @@ avise run "..." --with codex --trust read --save-as "reviewer"
 
 Anything you pass explicitly wins over the setup.
 
+For setup maintenance outside the full-screen launcher, use the dedicated
+CLI:
+
+```bash
+avise setups
+avise setups show "backend refactorer"
+avise setups rename "backend" "backend refactorer"
+avise setups remove "old reviewer"
+avise setups --json
+```
+
+The list is newest-use first. Names are case-insensitive; rename preserves the
+setup's stable id and launch history, and writes the JSON file atomically.
+
 Agents run headless, in the streaming structured mode they all provide, and
 avise parses that stream. So a pane shows **"Edit  src/payments/index.ts"**
 and **"declare_intent  file:src/a.ts=MODIFY"** rather than a wall of

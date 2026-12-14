@@ -26,6 +26,7 @@ import {
   parseProfiles,
   profilesPath,
   rememberProfile,
+  renameProfile,
   saveProfiles,
   serializeProfiles,
   sortProfiles,
@@ -128,6 +129,21 @@ test('forgetting one leaves the rest alone', () => {
   const after = forgetProfile(list, list[0]?.id ?? '');
   assert.equal(after.length, 1);
   assert.equal(after[0]?.name, 'a');
+});
+
+test('renaming preserves identity and history, and refuses collisions', () => {
+  const first = rememberProfile([], draft({ name: 'backend' }), NOW);
+  const withOther = rememberProfile(first, draft({ name: 'docs' }), NOW + 1);
+  const backend = findProfile(withOther, 'backend');
+  assert.ok(backend !== null);
+  const renamed = renameProfile(withOther, backend.id, ' Backend refactorer ');
+  assert.ok(renamed !== null);
+  const result = findProfile(renamed, 'backend refactorer');
+  assert.ok(result !== null);
+  assert.equal(result.id, backend.id);
+  assert.equal(result.uses, backend.uses);
+  assert.equal(renameProfile(renamed, result.id, 'DOCS'), null);
+  assert.equal(renameProfile(renamed, result.id, '   '), null);
 });
 
 // ------------------------------------------------------------ reading a file
