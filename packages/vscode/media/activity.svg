@@ -1,0 +1,13 @@
+<!--
+  The activity-bar icon.
+
+  VS Code tints activity-bar icons itself, so this is a single-colour outline
+  with `currentColor` and no fill of its own: anything else fights the user's
+  colour theme and looks wrong in exactly half of them. 24x24 with a 1.5 stroke
+  is the size the rest of the bar uses.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Two paths converging: the collision avise exists to referee. -->
+  <path d="M4 20 12 4l8 16" />
+  <path d="M8.2 12.5h7.6" />
+</svg>

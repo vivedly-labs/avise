@@ -15,7 +15,7 @@ Fixes #
 ## Checklist
 
 - [ ] `packages/core` still has no filesystem, network, or database import
-- [ ] No new runtime dependency (allowed: `better-sqlite3`, `@modelcontextprotocol/sdk`)
-- [ ] No new MCP tool, scope kind, operation or contract shape beyond the documented 8 / 9 / 6 / 5
+- [ ] No new runtime dependency beyond Node built-ins and the existing package allowlist
+- [ ] No new contract shape beyond the documented five
 - [ ] A design decision this makes is recorded in `docs/decisions.md`
 - [ ] No verdict depends on mission text

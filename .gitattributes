@@ -1,0 +1,5 @@
+* text=auto eol=lf
+packages/cli/bin/avise text eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

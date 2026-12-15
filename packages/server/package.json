@@ -1,9 +1,9 @@
 {
   "name": "@avise/server",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -14,7 +14,7 @@
     }
   },
   "bin": {
-    "avise-server": "./dist/bin.js"
+    "avise-server": "dist/bin.js"
   },
   "files": [
     "dist",
@@ -27,8 +27,8 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@avise/core": "0.1.0",
-    "@avise/ledger": "0.1.0",
+    "@avise/core": "0.1.2",
+    "@avise/ledger": "0.1.2",
     "@modelcontextprotocol/sdk": "^1.12.0"
   },
   "license": "Apache-2.0",

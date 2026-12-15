@@ -1,0 +1,47 @@
+{
+  "name": "@avise/dash",
+  "version": "0.1.2",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "assets",
+    "README.md",
+    "LICENSE",
+    "!dist/**/*.test.*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "@avise/core": "0.1.2",
+    "@avise/ledger": "0.1.2",
+    "@avise/server": "0.1.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git",
+    "directory": "packages/dash"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "The avise dashboard: a loopback web view of the coordination ledger."
+}

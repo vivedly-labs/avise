@@ -1,0 +1,16 @@
+# What stays out of the .vsix.
+#
+# vsce refuses to combine this file with a "files" property in package.json,
+# so the npm side uses .npmignore instead. Two files, because the two tools
+# each insist on their own mechanism -- not a duplication that can be removed.
+#
+# The extension is packaged with --no-dependencies: it has no runtime deps,
+# and @avise/dash is a devDependency used for its types only.
+src/**
+scripts/**
+tsconfig.json
+.npmignore
+**/*.vsix
+dist/**/*.test.js
+dist/**/*.test.js.map
+dist/**/*.map
