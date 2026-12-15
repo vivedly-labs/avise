@@ -251,6 +251,7 @@ export class AviseTools {
    */
   readonly ledger: LedgerBackend;
   readonly policy: Policy;
+  #claimQueues = new Map<string, Promise<void>>();
 
   constructor(
     ledger: LedgerBackend,
@@ -270,6 +271,23 @@ export class AviseTools {
     }
     await this.ledger.touchAgent(agentId);
     return { id: agent.id, name: agent.name };
+  }
+
+  /** Serialize a single agent's read-budget-grant sequence in this server. */
+  async #withClaimQueue<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.#claimQueues.get(agentId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#claimQueues.set(agentId, current);
+    if (previous !== undefined) await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.#claimQueues.get(agentId) === current) this.#claimQueues.delete(agentId);
+    }
   }
 
   /** Maps a core verdict to the tool vocabulary, honouring `on_block`. */
@@ -451,80 +469,82 @@ export class AviseTools {
       );
     }
 
-    // --- the blast-radius budget
-    //
-    // Checked here rather than in `grantClaims` because the cap is policy,
-    // and the ledger does not read policy: it persists what it is told. A
-    // limit enforced in the ledger would also be invisible to the agent,
-    // which gets a refusal it cannot act on.
-    //
-    // Scopes already held are counted in, and re-claiming one the agent
-    // already holds is free: extending a lease is how a long task stays
-    // honest, and a cap that punished extension would push agents into
-    // letting leases lapse instead, which is the opposite of the point.
-    const alreadyHeld = await this.ledger.activeScopes();
-    const mine = new Set(
-      alreadyHeld.filter((h) => h.agentId === agent.id).map((h) => h.scope.normKey),
-    );
-    const after = new Set(mine);
-    for (const scope of scopes) after.add(scope.normKey);
-    const cap = this.policy.maxConcurrentClaims;
-    if (after.size > cap) {
-      const adding = after.size - mine.size;
-      throw new ToolError(
-        `claim refused: ${adding} more scope${adding === 1 ? '' : 's'} would put you at ` +
-          `${after.size}, over the limit of ${cap} this repository allows one agent`,
-        `You already hold ${mine.size}. This is a budget, not a conflict -- no other ` +
-          'agent holds these scopes and waiting will not clear it. Release what you ' +
-          'have finished with by calling announce_done, claim a narrower set, or raise ' +
-          'max_concurrent_claims under [limits] in .avise/policy.toml.',
+    return this.#withClaimQueue(agent.id, async () => {
+      // --- the blast-radius budget
+      //
+      // Checked here rather than in `grantClaims` because the cap is policy,
+      // and the ledger does not read policy: it persists what it is told. A
+      // limit enforced in the ledger would also be invisible to the agent,
+      // which gets a refusal it cannot act on.
+      //
+      // Scopes already held are counted in, and re-claiming one the agent
+      // already holds is free: extending a lease is how a long task stays
+      // honest, and a cap that punished extension would push agents into
+      // letting leases lapse instead, which is the opposite of the point.
+      const alreadyHeld = await this.ledger.activeScopes();
+      const mine = new Set(
+        alreadyHeld.filter((h) => h.agentId === agent.id).map((h) => h.scope.normKey),
       );
-    }
+      const after = new Set(mine);
+      for (const scope of scopes) after.add(scope.normKey);
+      const cap = this.policy.maxConcurrentClaims;
+      if (after.size > cap) {
+        const adding = after.size - mine.size;
+        throw new ToolError(
+          `claim refused: ${adding} more scope${adding === 1 ? '' : 's'} would put you at ` +
+            `${after.size}, over the limit of ${cap} this repository allows one agent`,
+          `You already hold ${mine.size}. This is a budget, not a conflict -- no other ` +
+            'agent holds these scopes and waiting will not clear it. Release what you ' +
+            'have finished with by calling announce_done, claim a narrower set, or raise ' +
+            'max_concurrent_claims under [limits] in .avise/policy.toml.',
+        );
+      }
 
-    const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
-    const granted = await this.ledger.grantClaims({
-      agentId: agent.id,
-      intentId: intent.id,
-      scopes,
-      leaseSeconds,
+      const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
+      const granted = await this.ledger.grantClaims({
+        agentId: agent.id,
+        intentId: intent.id,
+        scopes,
+        leaseSeconds,
+      });
+
+      const claimed = granted.claimed.map((c) => c.raw);
+      const denied = granted.denied.map((d) => ({
+        scope: d.scope,
+        holder: d.holder,
+        expires_at: d.expiresAt,
+      }));
+      const expiresAt = granted.claimed[0]?.expiresAt ?? null;
+      const now = await this.ledger.now();
+
+      const blocks: string[] = [];
+      if (claimed.length > 0) {
+        blocks.push(
+          `CLAIMED  ${claimed.length} scope${claimed.length === 1 ? '' : 's'} for ${formatDuration(leaseSeconds * 1000)}\n\n` +
+            claimed.map((s) => `    ${s}`).join('\n') +
+            `\n\n  Lease expires in ${formatDuration(leaseSeconds * 1000)}. ` +
+            'Call announce_done when you finish, or claim_scope again to extend.',
+        );
+      }
+      if (denied.length > 0) {
+        blocks.push(
+          `DENIED  ${denied.length} scope${denied.length === 1 ? '' : 's'} already held by another agent\n\n` +
+            denied
+              .map(
+                (d) =>
+                  `    ${d.scope}\n      held by ${d.holder}, lease expires in ${formatDuration(d.expires_at - now)}\n      query_scope("${d.scope.split('=')[0]}") to see their plan`,
+              )
+              .join('\n') +
+            '\n\n  Do NOT write to a denied scope.',
+        );
+      }
+      if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
+
+      return {
+        data: { claimed, denied, lease_seconds: leaseSeconds, expires_at: expiresAt },
+        text: join(...blocks),
+      };
     });
-
-    const claimed = granted.claimed.map((c) => c.raw);
-    const denied = granted.denied.map((d) => ({
-      scope: d.scope,
-      holder: d.holder,
-      expires_at: d.expiresAt,
-    }));
-    const expiresAt = granted.claimed[0]?.expiresAt ?? null;
-    const now = await this.ledger.now();
-
-    const blocks: string[] = [];
-    if (claimed.length > 0) {
-      blocks.push(
-        `CLAIMED  ${claimed.length} scope${claimed.length === 1 ? '' : 's'} for ${formatDuration(leaseSeconds * 1000)}\n\n` +
-          claimed.map((s) => `    ${s}`).join('\n') +
-          `\n\n  Lease expires in ${formatDuration(leaseSeconds * 1000)}. ` +
-          'Call announce_done when you finish, or claim_scope again to extend.',
-      );
-    }
-    if (denied.length > 0) {
-      blocks.push(
-        `DENIED  ${denied.length} scope${denied.length === 1 ? '' : 's'} already held by another agent\n\n` +
-          denied
-            .map(
-              (d) =>
-                `    ${d.scope}\n      held by ${d.holder}, lease expires in ${formatDuration(d.expires_at - now)}\n      query_scope("${d.scope.split('=')[0]}") to see their plan`,
-            )
-            .join('\n') +
-          '\n\n  Do NOT write to a denied scope.',
-      );
-    }
-    if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
-
-    return {
-      data: { claimed, denied, lease_seconds: leaseSeconds, expires_at: expiresAt },
-      text: join(...blocks),
-    };
   }
 
   // ------------------------------------------------------------ query_scope

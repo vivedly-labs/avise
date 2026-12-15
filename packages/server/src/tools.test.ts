@@ -373,6 +373,28 @@ test('an agent cannot hold more scopes than the repository allows it', async () 
   }
 });
 
+test('parallel claims by one agent cannot race past the scope budget', async () => {
+  const ledger = openLedger(':memory:');
+  try {
+    const tools = new AviseTools(new LocalBackend(ledger), policy({ maxConcurrentClaims: 1 }));
+    const agent = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const one = ['file:src/one.ts=MODIFY'];
+    const two = ['file:src/two.ts=MODIFY'];
+    const intentOne = await tools.declareIntent({ agent_id: agent, summary: 'one', scopes: one });
+    const intentTwo = await tools.declareIntent({ agent_id: agent, summary: 'two', scopes: two });
+
+    const results = await Promise.allSettled([
+      tools.claimScope({ agent_id: agent, intent_id: intentOne.data.intent_id, scopes: one }),
+      tools.claimScope({ agent_id: agent, intent_id: intentTwo.data.intent_id, scopes: two }),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    assert.equal(results.filter((r) => r.status === 'rejected').length, 1);
+    assert.equal(ledger.activeScopes().filter((h) => h.agentId === agent).length, 1);
+  } finally {
+    ledger.close();
+  }
+});
+
 test('re-claiming a scope already held is free, however near the cap', async () => {
   // Extending a lease is how a long task stays honest. A cap that punished
   // extension would push agents into letting leases lapse instead, which is
