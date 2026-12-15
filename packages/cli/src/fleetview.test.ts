@@ -19,12 +19,16 @@ import {
   fieldLine,
   fleetBlock,
   launcherPanel,
+  launchFields,
   processMood,
+  savedAgentsPanel,
   transcriptRows,
   trustMark,
   type AgentCard,
   type FleetSnapshot,
   type FleetViewState,
+  type LauncherOption,
+  type LauncherState,
 } from './fleetview.js';
 import { baseState, frame, type WatchSnapshot } from './watch.js';
 import { Ui } from './ui/components.js';
@@ -35,6 +39,53 @@ import type { Capabilities } from './ui/capabilities.js';
 import type { TranscriptLine } from './agents/lines.js';
 
 const NOW = 1_700_000_000_000;
+
+const CLAUDE_OPTION: LauncherOption = {
+  id: 'claude',
+  label: 'Claude Code',
+  fidelity: 'full: tool calls, costs and turns',
+  custom: false,
+  canUseSubscription: true,
+  modelHints: ['opus', 'sonnet', 'haiku'],
+};
+
+const CODEX_OPTION: LauncherOption = {
+  id: 'codex',
+  label: 'Codex',
+  fidelity: 'good: shell commands and patches',
+  custom: false,
+  canUseSubscription: true,
+  modelHints: [],
+};
+
+const CUSTOM_OPTION: LauncherOption = {
+  id: '',
+  label: 'a command of your own',
+  fidelity: 'plain: output verbatim, one turn per run',
+  custom: true,
+  canUseSubscription: false,
+  modelHints: [],
+};
+
+/** A launcher state with every field filled in, so a test overrides only what it means. */
+function launcher(over: Partial<LauncherState> = {}): LauncherState {
+  const blank = new LineEditor();
+  return {
+    options: [CLAUDE_OPTION, CODEX_OPTION, CUSTOM_OPTION],
+    selected: 0,
+    field: 'prompt',
+    trust: 'edits',
+    auth: 'inherit',
+    model: blank.view(40),
+    command: blank.view(40),
+    prompt: blank.view(40),
+    save: blank.view(40),
+    authNote: null,
+    saved: 0,
+    hint: null,
+    ...over,
+  };
+}
 
 function caps(over: Partial<Capabilities> = {}): Capabilities {
   return { level: 3, unicode: true, interactive: true, width: 100, tty: true, ...over };
@@ -369,17 +420,30 @@ test('the launcher fits every width, with and without colour', () => {
     for (const trust of ['read', 'edits', 'all'] as const) {
       for (const level of [0, 3] as const) {
         const u = ui({ width, level });
-        const rows = launcherPanel(u, {
-          options: [
-            { id: 'claude', label: 'Claude Code', fidelity: 'full: tool calls, costs and turns' },
-            { id: 'codex', label: 'Codex', fidelity: 'good: shell commands and patches' },
-          ],
-          selected: 1,
-          trust,
-          prompt: editor.view(Math.max(12, width - 12)),
-          hint: null,
-        });
-        assertFits(rows, width, `w=${width} trust=${trust} c=${level}`);
+        for (const field of ['agent', 'model', 'trust', 'auth', 'prompt', 'save'] as const) {
+          const rows = launcherPanel(
+            u,
+            launcher({
+              selected: 1,
+              field,
+              trust,
+              auth: 'subscription',
+              prompt: editor.view(Math.max(12, width - 20)),
+              authNote:
+                'ANTHROPIC_API_KEY is set, so Claude Code will use it instead of your ' +
+                'subscription login — and will bill it.',
+              saved: 3,
+            }),
+          );
+          assertFits(rows, width, `w=${width} trust=${trust} c=${level} f=${field}`);
+        }
+
+        // And the custom-command shape, which swaps one field for another.
+        assertFits(
+          launcherPanel(u, launcher({ selected: 2, field: 'command', trust })),
+          width,
+          `custom w=${width} trust=${trust} c=${level}`,
+        );
       }
     }
   }
@@ -389,13 +453,7 @@ test('the launcher explains what the chosen trust level allows', () => {
   const editor = new LineEditor();
   const panel = (trust: 'read' | 'edits' | 'all'): string =>
     stripAnsi(
-      launcherPanel(ui(), {
-        options: [{ id: 'claude', label: 'Claude Code', fidelity: 'full' }],
-        selected: 0,
-        trust,
-        prompt: editor.view(60),
-        hint: null,
-      }).join(' '),
+      launcherPanel(ui(), launcher({ trust, prompt: editor.view(60) })).join(' '),
     );
   assert.match(panel('read'), /refuses to write/);
   assert.match(panel('all'), /shell commands/);
@@ -404,14 +462,138 @@ test('the launcher explains what the chosen trust level allows', () => {
   assert.doesNotMatch(panel('edits'), /--strict/);
 });
 
+test('the launcher names the model, the credential and where the setups are', () => {
+  const panel = (over = {}) => stripAnsi(launcherPanel(ui(), launcher(over)).join('\n'));
+
+  // Every field is on one screen rather than behind a step.
+  const all = panel();
+  for (const label of ['agent', 'model', 'trust', 'auth', 'prompt', 'save as']) {
+    assert.match(all, new RegExp(label), `${label} is on the panel`);
+  }
+
+  // The model hints belong to the selected agent, and only show when you
+  // are standing on the field -- a form this tall cannot afford prose for
+  // rows nobody is editing.
+  assert.match(panel({ field: 'model' }), /opus, sonnet, haiku/);
+  assert.doesNotMatch(panel({ field: 'prompt' }), /opus, sonnet, haiku/);
+  // Codex publishes no stable aliases, so the hint says so rather than guessing.
+  assert.doesNotMatch(panel({ field: 'model', selected: 1 }), /opus/);
+  assert.match(panel({ field: 'model', selected: 1 }), /any model name/);
+
+  // The saved list is advertised only when there is one.
+  assert.match(panel({ saved: 3 }), /3 saved agents/);
+  assert.match(panel({ saved: 1 }), /1 saved agent\b/);
+  assert.doesNotMatch(panel({ saved: 0 }), /saved agent/);
+});
+
+test('the credential note is always on screen, and warns rather than reassures', () => {
+  const panel = (over = {}) => stripAnsi(launcherPanel(ui(), launcher(over)).join('\n'));
+
+  const warning =
+    'ANTHROPIC_API_KEY is set, so Claude Code will use it instead of your subscription ' +
+    'login — and will bill it.';
+  assert.match(panel({ auth: 'inherit', authNote: warning }), /will bill it/);
+  assert.match(
+    panel({ auth: 'subscription', authNote: 'ignores ANTHROPIC_API_KEY for this run' }),
+    /ignores ANTHROPIC_API_KEY/,
+  );
+
+  // A custom command cannot be told to use a subscription, and the field
+  // says so instead of offering a control that would do nothing.
+  const custom = panel({ selected: 2, field: 'auth' });
+  assert.match(custom, /not available here/);
+});
+
+test('choosing a custom command swaps the model field for a command field', () => {
+  // The field labels, not the whole panel: one of the agent options is
+  // itself called "a command of your own". A label is the only text
+  // followed by the padding of the value column.
+  const hasField = (selected: number, label: string): boolean =>
+    launcherPanel(ui(), launcher({ selected })).some((r) =>
+      new RegExp(`(?:^|\\s)${label}\\s{2,}`).test(stripAnsi(r)),
+    );
+
+  assert.ok(hasField(0, 'model'), 'a known agent has a model field');
+  assert.ok(!hasField(0, 'command'), 'and no command field');
+  assert.ok(hasField(2, 'command'), 'a custom command has a command field');
+  assert.ok(!hasField(2, 'model'), 'and no model field');
+
+  // And the Tab cycle follows, so no key lands on a field that is not drawn.
+  const options = [CLAUDE_OPTION, CODEX_OPTION, CUSTOM_OPTION];
+  assert.deepEqual(launchFields({ options, selected: 0 }), [
+    'agent',
+    'model',
+    'trust',
+    'auth',
+    'prompt',
+    'save',
+  ]);
+  assert.deepEqual(launchFields({ options, selected: 2 })[1], 'command');
+});
+
+test('only the focused field draws a caret', () => {
+  const typed = new LineEditor();
+  typed.set('opus');
+  const rows = launcherPanel(ui(), launcher({ field: 'prompt', model: typed.view(40) }));
+  const modelRow = rows.find((r) => stripAnsi(r).includes('model')) as string;
+  assert.ok(modelRow !== undefined);
+  assert.match(stripAnsi(modelRow), /opus/);
+  assert.ok(!modelRow.includes('\u001b[7m'), 'an unfocused field has no caret');
+
+  const focused = launcherPanel(ui(), launcher({ field: 'model', model: typed.view(40) }));
+  const focusedRow = focused.find((r) => stripAnsi(r).includes('model')) as string;
+  assert.ok(focusedRow.includes('\u001b[7m'), 'the focused field has one');
+});
+
+test('the saved agents list fits, and flags a setup whose agent is gone', () => {
+  const rows = [
+    {
+      id: 'backend-1',
+      name: 'backend refactorer',
+      detail: 'Claude Code · opus · edits · subscription',
+      note: 'add retry handling to the payment client',
+      used: '4 launches · last used 2h ago',
+      missing: false,
+    },
+    {
+      id: 'docs-1',
+      name: 'docs writer',
+      detail: 'Codex · default model · read · inherit',
+      note: null,
+      used: '1 launch · last used 3d ago',
+      missing: true,
+    },
+    { id: '', name: '+ a new agent…', detail: '', note: null, used: '', missing: false },
+  ];
+
+  for (const width of [40, 56, 72, 100, 140]) {
+    for (const level of [0, 3] as const) {
+      for (let selected = 0; selected < rows.length; selected++) {
+        const panel = savedAgentsPanel(ui({ width, level }), { rows, selected });
+        assertFits(panel, width, `w=${width} c=${level} sel=${selected}`);
+      }
+    }
+  }
+
+  const text = stripAnsi(savedAgentsPanel(ui(), { rows, selected: 0 }).join('\n'));
+  assert.match(text, /backend refactorer/);
+  assert.match(text, /opus/);
+  // The setup it was built for, so a list of four reads as four jobs.
+  assert.match(text, /add retry handling/);
+  // Not on PATH here, and said so rather than quietly dropped.
+  assert.match(text, /not on PATH here/);
+  // And a way out that is not "remember the other key".
+  assert.match(text, /a new agent/);
+});
+
 test('the launcher with nothing installed says so instead of offering a dead field', () => {
-  const rows = launcherPanel(ui({ width: 60 }), {
-    options: [],
-    selected: 0,
-    trust: 'edits',
-    prompt: new LineEditor().view(40),
-    hint: 'No agent CLI was found on PATH. Install claude or codex, or use --cmd.',
-  });
+  const rows = launcherPanel(
+    ui({ width: 60 }),
+    launcher({
+      options: [],
+      hint: 'No agent CLI was found on PATH. Install claude or codex, or use --cmd.',
+    }),
+  );
   assertFits(rows, 60, 'empty launcher');
   assert.match(stripAnsi(rows.join(' ')), /No agent CLI/);
 });
@@ -454,12 +636,37 @@ test('the whole frame fits and is exactly as tall as asked, in every mode', () =
       compose: { handle: 'a1', name: 'claude-3f2a', view: editor.view(40), queued: 0, busy: false },
     }),
     baseState(NOW, {
-      launcher: {
-        options: [{ id: 'claude', label: 'Claude Code', fidelity: 'full' }],
-        selected: 0,
+      launcher: launcher({
         trust: 'all',
+        auth: 'subscription',
+        field: 'auth',
         prompt: editor.view(40),
-        hint: null,
+        authNote: 'ignores ANTHROPIC_API_KEY for this run; run `claude /login`',
+        saved: 2,
+      }),
+    }),
+    baseState(NOW, {
+      savedAgents: {
+        rows: [
+          {
+            id: 'backend-1',
+            name: 'backend refactorer',
+            detail: 'Claude Code · opus · edits · subscription',
+            note: 'add retry handling to the payment client',
+            used: '4 launches · last used 2h ago',
+            missing: false,
+          },
+          {
+            id: 'docs-1',
+            name: 'docs',
+            detail: 'Codex · default model · read · inherit',
+            note: null,
+            used: '1 launch · last used 3d ago',
+            missing: true,
+          },
+          { id: '', name: '+ a new agent…', detail: '', note: null, used: '', missing: false },
+        ],
+        selected: 1,
       },
     }),
     baseState(NOW, { confirmQuit: true }),

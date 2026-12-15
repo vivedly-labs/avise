@@ -175,6 +175,19 @@ export interface Recipe {
   /** One line on what avise will and will not get from it. */
   readonly fidelity: string;
   /**
+   * Model names worth suggesting, shown as a hint under the launcher's
+   * model field.
+   *
+   * A hint, deliberately, and never a menu of the only allowed values.
+   * Model names are the fastest-moving string any agent CLI takes: a list
+   * baked in here is wrong within a release, and a picker built from a
+   * stale list is worse than a text field, because it hides the name the
+   * user actually wanted. So these are stable *aliases* where the vendor
+   * publishes them and an empty list where it does not -- and an empty list
+   * means "type the name", which is an honest thing for a field to say.
+   */
+  readonly modelHints: readonly string[];
+  /**
    * How to make this agent prefer its own login, or null if avise does not
    * know. Null means `--auth subscription` is refused for this agent rather
    * than silently doing nothing, which is the only honest option: a flag that
@@ -346,6 +359,9 @@ export const CLAUDE_RECIPE: Recipe = {
   resumable: true,
   reportsTurns: true,
   fidelity: 'full: tool calls, costs and turn boundaries',
+  // Aliases rather than dated ids: an alias keeps meaning the newest model
+  // of its tier, and a pinned id stops existing.
+  modelHints: Object.freeze(['opus', 'sonnet', 'haiku']),
   subscriptionLogin: CLAUDE_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
     const argv: string[] = ['-p', '--output-format', 'stream-json', '--verbose'];
@@ -417,6 +433,10 @@ export const CODEX_RECIPE: Recipe = {
   // the first turn has to report one back before a second can continue it.
   resumable: true,
   fidelity: 'good: shell commands, patches and turn boundaries',
+  // Empty on purpose: Codex names its models with dated ids rather than
+  // tier aliases, so anything written here would be a guess with a shelf
+  // life shorter than a release.
+  modelHints: Object.freeze([]),
   subscriptionLogin: CODEX_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
     const argv: string[] = ['exec', '--json', '--skip-git-repo-check'];
@@ -462,6 +482,7 @@ export function customRecipe(command: string, args: readonly string[] = []): Rec
     // No result event to wait for, so the exit is the turn boundary.
     reportsTurns: false,
     fidelity: 'plain: output verbatim, one turn per run',
+    modelHints: Object.freeze([]),
     // avise does not know what `--cmd my-agent` authenticates with, and
     // guessing would mean unsetting variables that might be the only
     // credential it has. `--auth subscription` is refused for a custom
