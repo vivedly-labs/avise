@@ -1,7 +1,7 @@
 import { MISSION_TITLE, type Conflict, type HeldScope, type IntentStatus, type Operation, type Scope, type ScopeKind } from '@avise/core';
-import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EventType } from './events.js';
@@ -238,17 +238,18 @@ function parseMissionBody(body: string): MissionBody {
 }
 
 export class Ledger {
-  readonly db: Database.Database;
+  readonly db: DatabaseSync;
   readonly path: string;
+  #txDepth = 0;
 
   constructor(dbPath: string) {
     this.path = dbPath;
-    this.db = new Database(dbPath);
-    this.db.pragma('foreign_keys = ON');
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA foreign_keys = ON');
     if (dbPath !== ':memory:') {
-      this.db.pragma('journal_mode = WAL');
+      this.db.exec('PRAGMA journal_mode = WAL');
     }
-    this.db.pragma('busy_timeout = 5000');
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(schemaSql());
   }
 
@@ -399,7 +400,7 @@ export class Ledger {
   agents(): Agent[] {
     const rows = this.db
       .prepare('SELECT * FROM agents ORDER BY registered_at ASC')
-      .all() as AgentRowRaw[];
+      .all() as unknown as AgentRowRaw[];
     return rows.map(toAgent);
   }
 
@@ -425,7 +426,7 @@ export class Ledger {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
-    this.db.transaction(() => {
+    this.#tx(() => {
       insertIntent.run(id, input.agentId, input.task ?? null, input.summary, status, now, now);
       for (const scope of input.scopes) {
         insertScope.run(
@@ -439,7 +440,7 @@ export class Ledger {
           now,
         );
       }
-    })();
+    });
 
     this.appendEvent(input.agentId, 'intent.declared', {
       intentId: id,
@@ -489,7 +490,7 @@ export class Ledger {
         .prepare(
           'SELECT raw, kind, key, norm_key, operation FROM intent_scopes WHERE intent_id = ? ORDER BY created_at ASC',
         )
-        .all(row.id) as ScopeRowRaw[]
+        .all(row.id) as unknown as ScopeRowRaw[]
     ).map(toScope);
     return {
       id: row.id,
@@ -508,7 +509,7 @@ export class Ledger {
       .prepare(
         "SELECT * FROM intents WHERE status IN ('open', 'blocked', 'warned') ORDER BY created_at ASC",
       )
-      .all() as IntentRowRaw[];
+      .all() as unknown as IntentRowRaw[];
     return rows.map((r) => this.#intentFromRow(r));
   }
 
@@ -521,7 +522,7 @@ export class Ledger {
          WHERE s.norm_key = ? AND i.status IN ('open', 'blocked', 'warned')
          ORDER BY i.created_at ASC`,
       )
-      .all(normKey) as IntentRowRaw[];
+      .all(normKey) as unknown as IntentRowRaw[];
     return rows.map((r) => this.#intentFromRow(r));
   }
 
@@ -541,7 +542,7 @@ export class Ledger {
   }): GrantResult {
     const leaseSeconds = input.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
 
-    const result = this.db.transaction((): { claimed: ClaimRow[]; denied: DeniedClaim[] } => {
+    const result = this.#tx((): { claimed: ClaimRow[]; denied: DeniedClaim[] } => {
       const now = Date.now();
       // Reap inside the same transaction, so a lease that lapsed a moment ago
       // cannot deny a claim that is about to be granted.
@@ -635,7 +636,7 @@ export class Ledger {
       }
 
       return { claimed, denied };
-    })();
+    });
 
     if (result.claimed.length > 0) {
       this.appendEvent(input.agentId, 'claim.granted', {
@@ -658,10 +659,10 @@ export class Ledger {
 
   /** Releases every held claim of an intent. Returns the raw scope strings. */
   releaseClaims(intentId: string): string[] {
-    const released = this.db.transaction((): ClaimRowRaw[] => {
+    const released = this.#tx((): ClaimRowRaw[] => {
       const rows = this.db
         .prepare("SELECT * FROM claims WHERE intent_id = ? AND status = 'held'")
-        .all(intentId) as ClaimRowRaw[];
+        .all(intentId) as unknown as ClaimRowRaw[];
       if (rows.length > 0) {
         this.db
           .prepare(
@@ -670,7 +671,7 @@ export class Ledger {
           .run(Date.now(), intentId);
       }
       return rows;
-    })();
+    });
 
     if (released.length > 0) {
       this.appendEvent(released[0]!.agent_id, 'claim.released', {
@@ -681,10 +682,47 @@ export class Ledger {
     return released.map((r) => r.raw);
   }
 
+  /**
+   * Runs `fn` in a transaction. `node:sqlite` has no transaction helper, so
+   * this is the replacement for better-sqlite3's `db.transaction(fn)()`.
+   *
+   * `BEGIN IMMEDIATE` rather than a deferred `BEGIN`: the writer takes its
+   * lock up front, so two processes racing for one scope serialize instead of
+   * one discovering mid-transaction that it cannot upgrade. The loser then
+   * reads the committed row and hits the partial unique index, which is
+   * exactly the clean `denied` path decision 6 describes.
+   *
+   * Nesting uses a savepoint, because `BEGIN` inside a transaction is an
+   * error in SQLite. Nothing nests today; this is here so that a future
+   * caller composing two ledger methods gets correct behaviour rather than a
+   * confusing throw.
+   */
+  #tx<T>(fn: () => T): T {
+    const nested = this.#txDepth > 0;
+    const name = `avise_sp_${this.#txDepth}`;
+    this.db.exec(nested ? `SAVEPOINT ${name}` : 'BEGIN IMMEDIATE');
+    this.#txDepth += 1;
+    try {
+      const out = fn();
+      this.db.exec(nested ? `RELEASE ${name}` : 'COMMIT');
+      return out;
+    } catch (err) {
+      // A rollback that itself fails must not mask the original error.
+      try {
+        this.db.exec(nested ? `ROLLBACK TO ${name}` : 'ROLLBACK');
+      } catch {
+        /* the original error is the one worth reporting */
+      }
+      throw err;
+    } finally {
+      this.#txDepth -= 1;
+    }
+  }
+
   #expireStaleLeases(now: number): ClaimRowRaw[] {
     const stale = this.db
       .prepare("SELECT * FROM claims WHERE status = 'held' AND expires_at <= ?")
-      .all(now) as ClaimRowRaw[];
+      .all(now) as unknown as ClaimRowRaw[];
     if (stale.length === 0) return stale;
     this.db
       .prepare("UPDATE claims SET status = 'expired' WHERE status = 'held' AND expires_at <= ?")
@@ -699,7 +737,7 @@ export class Ledger {
    * the repository.
    */
   expireStaleLeases(now: number = Date.now()): number {
-    const stale = this.db.transaction(() => this.#expireStaleLeases(now))();
+    const stale = this.#tx(() => this.#expireStaleLeases(now));
     for (const row of stale) {
       this.appendEvent(row.agent_id, 'claim.expired', {
         claimId: row.id,
@@ -733,7 +771,7 @@ export class Ledger {
             OR (c.status = 'expired' AND c.expires_at >= ?)
          ORDER BY c.granted_at ASC`,
       )
-      .all(now - graceMs) as HeldScopeRowRaw[];
+      .all(now - graceMs) as unknown as HeldScopeRowRaw[];
 
     return rows
       .filter((r) => opts.excludeAgentId === undefined || r.agent_id !== opts.excludeAgentId)
@@ -752,7 +790,7 @@ export class Ledger {
          WHERE c.norm_key = ? AND c.status = 'held'
          ORDER BY c.granted_at ASC`,
       )
-      .all(normKey) as HeldScopeRowRaw[];
+      .all(normKey) as unknown as HeldScopeRowRaw[];
     return rows.map(toHeldScope);
   }
 
@@ -769,7 +807,7 @@ export class Ledger {
          LEFT JOIN intents i ON i.id = c.intent_id
          WHERE c.norm_key IN (${placeholders}) AND c.status = 'held'`,
       )
-      .all(...normKeys) as HeldScopeRowRaw[];
+      .all(...normKeys) as unknown as HeldScopeRowRaw[];
     return rows.map(toHeldScope);
   }
 
@@ -851,7 +889,7 @@ export class Ledger {
   openConflicts(): ConflictRow[] {
     const rows = this.db
       .prepare('SELECT * FROM conflicts WHERE resolved_at IS NULL ORDER BY detected_at ASC')
-      .all() as ConflictRowRaw[];
+      .all() as unknown as ConflictRowRaw[];
     return rows.map(toConflictRow);
   }
 
@@ -919,14 +957,14 @@ export class Ledger {
            AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes = d.id)
          ORDER BY d.created_at DESC`,
       )
-      .all(...normKeys, MISSION_TITLE) as DecisionRowRaw[];
+      .all(...normKeys, MISSION_TITLE) as unknown as DecisionRowRaw[];
     return rows.map(toDecision);
   }
 
   decisions(): Decision[] {
     const rows = this.db
       .prepare('SELECT * FROM decisions WHERE title <> ? ORDER BY created_at DESC')
-      .all(MISSION_TITLE) as DecisionRowRaw[];
+      .all(MISSION_TITLE) as unknown as DecisionRowRaw[];
     return rows.map(toDecision);
   }
 
@@ -1000,7 +1038,7 @@ export class Ledger {
   missionHistory(): Decision[] {
     const rows = this.db
       .prepare('SELECT * FROM decisions WHERE title = ? ORDER BY created_at DESC, rowid DESC')
-      .all(MISSION_TITLE) as DecisionRowRaw[];
+      .all(MISSION_TITLE) as unknown as DecisionRowRaw[];
     return rows.map(toDecision);
   }
 

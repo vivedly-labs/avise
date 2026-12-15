@@ -8,3 +8,9 @@ dist/
 logs/
 __pycache__/
 .DS_Store
+
+# Launch drafts: written for review, never shipped.
+.launch/
+
+# The packaged VS Code extension, built by `npm run package -w avise-vscode`.
+*.vsix

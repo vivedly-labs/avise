@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -18,7 +19,36 @@ import { loadPolicy, type Policy } from './policy.js';
 import { AviseTools, ToolError, type ToolResult } from './tools.js';
 
 export const SERVER_NAME = 'avise';
-export const SERVER_VERSION = '0.1.0';
+/**
+ * Read from this package's own package.json, never kept in a constant here.
+ *
+ * A constant is a second place for the version to live, and nothing keeps the
+ * two in step: the release workflow's guard refuses to publish when a tag
+ * disagrees with the five packages' package.json files, and it has no idea
+ * this file exists. A constant drifts silently -- and it already had, sitting
+ * at 0.1.0 while the package said 0.1.1.
+ *
+ * This version is what the MCP handshake reports, so every connected agent
+ * believed the wrong thing about which build it was talking to.
+ *
+ * `../package.json` resolves the same way in both layouts that matter: from a
+ * clone it is packages/server/package.json, and from an install it is the
+ * installed package's own manifest, since npm always ships package.json
+ * whatever `files` says.
+ */
+function readVersion(): string {
+  const manifest = new URL('../package.json', import.meta.url);
+  const raw = readFileSync(manifest, 'utf8');
+  const version = (JSON.parse(raw) as { version?: unknown }).version;
+  // Thrown rather than guessed at. A placeholder reads as a real answer, and
+  // it is the answer somebody pastes into a bug report.
+  if (typeof version !== 'string' || version.trim() === '') {
+    throw new Error(`@avise/server: no version field in ${manifest.pathname}`);
+  }
+  return version;
+}
+
+export const SERVER_VERSION = readVersion();
 
 export interface AviseContext {
   /** The ledger, behind the backend seam. */
@@ -67,11 +97,54 @@ export function createContext(
 
 type Args = Record<string, unknown>;
 
+/**
+ * Refuses a call that is missing a required argument, naming the argument.
+ *
+ * Every tool body takes `args as never`, so nothing between the wire and the
+ * ledger checks that the fields the schema advertises as required actually
+ * arrived. They reach SQLite as `undefined` and node:sqlite rejects the bind
+ * with "Provided value cannot be bound to SQLite parameter 1" -- which the
+ * catch-all then dresses up as "This is an avise bug, not a conflict."
+ *
+ * It was never a bug in avise. It was a caller that forgot `intent_id`, told
+ * to go read the ledger instead of being told which field to add. Agents are
+ * the callers here, and an agent cannot act on a diagnosis that points at the
+ * wrong component.
+ *
+ * Driven off TOOL_SPECS so this cannot drift from the advertised schema: a
+ * tool that adds a required field gets the check for free.
+ */
+function requireArgs(name: string, args: Args): void {
+  const spec = TOOL_SPECS.find((t) => t.name === name);
+  if (spec === undefined) return;
+  const required = spec.inputSchema.required ?? [];
+  const missing: string[] = [];
+  for (const key of required) {
+    const value = (args as Record<string, unknown>)[key];
+    if (value === undefined || value === null) {
+      missing.push(key);
+      continue;
+    }
+    // An empty string is absent for every argument avise takes: no scope, no
+    // summary and no id means anything blank, and storing one would put a row
+    // in the ledger that no later call can match.
+    if (typeof value === 'string' && value.trim() === '') missing.push(key);
+    if (Array.isArray(value) && value.length === 0) missing.push(key);
+  }
+  if (missing.length === 0) return;
+  const plural = missing.length === 1 ? 'argument' : 'arguments';
+  throw new ToolError(
+    `${name} is missing required ${plural}: ${missing.join(', ')}`,
+    `Call ${name} again with ${missing.length === 1 ? 'that field' : 'those fields'} set. This is a malformed call, not a conflict -- it does not mean the scope is free.`,
+  );
+}
+
 async function dispatch(
   tools: AviseTools,
   name: string,
   args: Args,
 ): Promise<ToolResult<unknown>> {
+  requireArgs(name, args);
   switch (name) {
     case 'register_agent':
       return tools.registerAgent(args as never);

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
 import type { RelayDiagnosis } from './relay-doctor.js';
+import { plainUi, type Ui } from './ui/index.js';
 
 /**
  * The read and write commands other than `init`. Each returns text plus an
@@ -32,95 +33,144 @@ function table(headers: string[], rows: string[][], indent = '  '): string {
   return out.join('\n');
 }
 
-export function status(ledger: Ledger, now: number = Date.now()): CommandOutput {
+/**
+ * `avise status`: the whole ledger, at a glance.
+ *
+ * Takes a `Ui` so the same function renders a coloured terminal, a plain
+ * pipe and a test. Nothing here decides whether colour is on -- it asks the
+ * `Ui`, which asked the terminal once -- so there is no second rendering of
+ * this screen that can drift from the first.
+ */
+export function status(
+  ledger: Ledger,
+  now: number = Date.now(),
+  u: Ui = plainUi(),
+): CommandOutput {
   const s = ledger.status(now);
   const lines: string[] = [];
+  const T = u.theme;
 
   // The mission goes at the top: it is the thing a human most wants to
   // re-read, and the thing most often out of date.
   if (s.mission) {
-    lines.push('MISSION');
-    lines.push(`  ${s.mission.goal}`);
-    for (const c of s.mission.constraints) lines.push(`  must: ${c}`);
-    for (const g of s.mission.nonGoals) lines.push(`  NOT:  ${g}`);
-    lines.push(`  set by ${s.mission.setBy}, ${formatDuration(now - s.mission.setAt)} ago`);
+    lines.push(u.heading('mission'));
+    lines.push(`  ${u.bold(s.mission.goal)}`);
+    for (const c of s.mission.constraints) lines.push(`  ${u.muted('must:')} ${c}`);
+    for (const g of s.mission.nonGoals) lines.push(`  ${u.warn('NOT:')}  ${g}`);
+    lines.push(
+      `  ${u.muted(`set by ${s.mission.setBy}, ${formatDuration(now - s.mission.setAt)} ago`)}`,
+    );
   } else {
-    lines.push('MISSION  none set');
-    lines.push('  Agents have nothing telling them why this work exists or what is out of scope.');
-    lines.push('  Set one:  avise mission set "<goal>" --non-goal "<what is out of scope>"');
+    lines.push(u.heading('mission', 'none set'));
+    lines.push(
+      `  ${u.muted('Agents have nothing telling them why this work exists or what is out of scope.')}`,
+    );
+    lines.push(
+      `  ${u.muted('Set one:')}  avise mission set "<goal>" --non-goal "<what is out of scope>"`,
+    );
   }
   lines.push('');
 
-  lines.push(`AGENTS  ${s.agents.length}`);
+  lines.push(u.heading('agents', s.agents.length));
   if (s.agents.length === 0) {
-    lines.push('  none registered yet');
+    lines.push(`  ${u.muted('none registered yet')}`);
   } else {
     lines.push(
-      table(
+      ...u.table(
         ['NAME', 'HELD', 'OPEN', 'LAST SEEN', 'WORKTREE'],
         s.agents.map((a) => [
-          a.name,
-          String(a.heldScopes),
-          String(a.openIntents),
-          `${formatDuration(now - a.lastSeenAt)} ago`,
-          a.worktreePath ?? '-',
+          a.heldScopes > 0 ? u.active(a.name) : a.name,
+          a.heldScopes > 0 ? u.ok(String(a.heldScopes)) : u.muted('0'),
+          a.openIntents > 0 ? String(a.openIntents) : u.muted('0'),
+          u.muted(`${formatDuration(now - a.lastSeenAt)} ago`),
+          a.worktreePath ?? u.muted('-'),
         ]),
+        {
+          align: ['left', 'right', 'right', 'right', 'left'],
+          // A path's distinguishing part is its end; a column of paths all
+          // cut to their shared prefix tells the reader nothing.
+          truncateFrom: ['end', 'end', 'end', 'end', 'start'],
+        },
       ),
     );
   }
   lines.push('');
 
-  lines.push(`HELD SCOPES  ${s.heldScopes.length}`);
+  lines.push(u.heading('held scopes', s.heldScopes.length));
   if (s.heldScopes.length === 0) {
-    lines.push('  nothing is claimed; every scope is free');
+    lines.push(`  ${u.muted('nothing is claimed; every scope is free')}`);
   } else {
     lines.push(
-      table(
+      ...u.table(
         ['SCOPE', 'OP', 'AGENT', 'EXPIRES IN', 'INTENT'],
-        s.heldScopes.map((h) => [
-          h.scope.normKey,
-          h.scope.operation,
-          h.agentName ?? h.agentId,
-          formatDuration(h.expiresAt - now),
-          h.intentSummary ?? '-',
-        ]),
+        s.heldScopes.map((h) => {
+          const left = h.expiresAt - now;
+          return [
+            u.accent(h.scope.normKey),
+            h.scope.operation,
+            h.agentName ?? h.agentId,
+            leaseCell(u, left),
+            h.intentSummary ?? u.muted('-'),
+          ];
+        }),
+        { truncateFrom: ['start', 'end', 'end', 'end', 'end'] },
       ),
     );
   }
   lines.push('');
 
-  lines.push(`EXPIRING SOON  ${s.expiringSoon.length}`);
+  lines.push(u.heading('expiring soon', s.expiringSoon.length));
   if (s.expiringSoon.length === 0) {
-    lines.push('  no lease lapses in the next 5 minutes');
+    lines.push(`  ${u.muted('no lease lapses in the next 5 minutes')}`);
   } else {
     for (const h of s.expiringSoon) {
       lines.push(
-        `  ${h.scope.normKey}  held by ${h.agentName ?? h.agentId}, ${formatDuration(h.expiresAt - now)} left`,
+        `  ${u.accent(h.scope.normKey)}  ${u.muted(`held by ${h.agentName ?? h.agentId},`)} ` +
+          `${u.warn(`${formatDuration(h.expiresAt - now)} left`)}`,
       );
     }
   }
   lines.push('');
 
-  lines.push(`OPEN CONFLICTS  ${s.openConflicts.length}`);
+  lines.push(u.heading('open conflicts', s.openConflicts.length));
   if (s.openConflicts.length === 0) {
-    lines.push('  none outstanding');
+    lines.push(`  ${u.muted('none outstanding')}`);
   } else {
     for (const c of s.openConflicts) {
       const incoming = ledger.getAgent(c.incomingAgentId);
       const holder = ledger.getAgent(c.holderAgentId);
+      const verdict = c.verdict.toUpperCase();
       lines.push('');
-      lines.push(`  ${c.id}`);
-      lines.push(`    ${c.verdict.toUpperCase()}  ${c.normKey}  (${c.rule})`);
+      lines.push(`  ${u.muted(c.id)}`);
       lines.push(
-        `    ${incoming?.name ?? c.incomingAgentId} wants ${c.incomingOperation}, ` +
-          `${holder?.name ?? c.holderAgentId} holds ${c.holderOperation}`,
+        `    ${u.badge(verdict, verdict.startsWith('BLOCK') ? T.danger : T.warn)}  ` +
+          `${u.bold(c.normKey)}  ${u.muted(`(${c.rule})`)}`,
       );
-      lines.push(`    detected ${formatDuration(now - c.detectedAt)} ago`);
-      lines.push(`    arbitrate:  avise arbitrate ${c.id} --allow | --deny`);
+      lines.push(
+        `    ${incoming?.name ?? c.incomingAgentId} wants ${u.danger(c.incomingOperation)}, ` +
+          `${holder?.name ?? c.holderAgentId} holds ${u.ok(c.holderOperation)}`,
+      );
+      lines.push(`    ${u.muted(`detected ${formatDuration(now - c.detectedAt)} ago`)}`);
+      lines.push(`    ${u.muted('arbitrate:')}  avise arbitrate ${c.id} --allow | --deny`);
     }
   }
 
   return { text: lines.join('\n'), code: 0 };
+}
+
+/**
+ * A lease as a bar plus the time left, coloured by how much is left.
+ *
+ * The bar is the point: a column of durations all reading "12m" hides which
+ * one is nearly gone, and the lease about to lapse is the only one anybody
+ * needs to act on.
+ */
+function leaseCell(u: Ui, msLeft: number): string {
+  const full = 30 * 60 * 1000;
+  const frac = Math.max(0, Math.min(1, msLeft / full));
+  const color = msLeft < 5 * 60 * 1000 ? u.theme.danger : msLeft < 15 * 60 * 1000 ? u.theme.warn : u.theme.ok;
+  if (!u.paint.enabled) return formatDuration(msLeft);
+  return `${u.meter(frac, 8, color)} ${u.muted(formatDuration(msLeft))}`;
 }
 
 // -------------------------------------------------------------------- guard
@@ -390,6 +440,7 @@ export function doctor(
   ledger: Ledger | null,
   ledgerError: string | null,
   opts: DoctorOptions = {},
+  u: Ui = plainUi(),
 ): CommandOutput {
   const cwd = opts.cwd ?? process.cwd();
   const paths = resolvePaths({ cwd, ...(opts.db !== undefined ? { db: opts.db } : {}) });
@@ -571,21 +622,28 @@ export function doctor(
   const errors = found.filter((f) => f.level === 'error');
   const warnings = found.filter((f) => f.level === 'warn');
 
-  const lines: string[] = ['avise doctor', ''];
+  // The marks keep their exact plain-text spelling and width: the Ui only
+  // wraps them in colour, which is the identity when colour is off, so a pipe
+  // or a log sees the same bytes it always did.
+  const lines: string[] = [u.brand('avise doctor'), ''];
   for (const f of found) {
-    const mark = f.level === 'ok' ? '  ok   ' : f.level === 'warn' ? '  warn ' : '  ERROR';
+    const mark =
+      f.level === 'ok'
+        ? u.ok('  ok   ')
+        : f.level === 'warn'
+          ? u.warn('  warn ')
+          : u.danger('  ERROR');
     lines.push(`${mark} ${f.what}`);
-    if (f.fix) lines.push(`         fix: ${f.fix}`);
+    if (f.fix) lines.push(`         ${u.muted('fix:')} ${f.fix}`);
   }
   lines.push('');
   if (errors.length === 0 && warnings.length === 0) {
-    lines.push('  All good.');
+    lines.push(`  ${u.ok('All good.')}`);
   } else {
-    lines.push(
-      `  ${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}.`,
-    );
+    const summary = `${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}.`;
+    lines.push(`  ${errors.length > 0 ? u.danger(summary) : u.warn(summary)}`);
     if (errors.length === 0) {
-      lines.push('  Warnings do not stop avise working.');
+      lines.push(`  ${u.muted('Warnings do not stop avise working.')}`);
     }
   }
 
