@@ -352,6 +352,7 @@ within seconds of the exit rather than at the end of the lease.
 A scope is `kind:key=OPERATION`.
 
 - **kinds:** `file` `symbol` `interface` `route` `schema` `config` `dep`
+  `contract` `error`
 - **operations:** `READ` `MODIFY` `EXTEND` `REPLACE` `DELETE` `RENAME`
 
 ```
@@ -364,6 +365,48 @@ dep:stripe=REPLACE
 
 Pick the narrowest scope that covers the change: a narrow scope collides with
 fewer agents.
+
+## Contract declarations
+
+A scope says *where* an agent will write. A contract declaration says *what
+shape it is introducing* — the collision the referee could not otherwise see,
+because the two agents never touch the same target:
+
+```
+contract:PaymentConfig.retryCount=number
+contract:PaymentStatus=enum(pending,settled,failed)
+error:PAYMENT_TIMEOUT=code(504)
+config:FEATURE_RETRY=bool
+```
+
+`contract`, `error` and `config` take `kind:identifier=SHAPE` in place of an
+operation. The right-hand side is an operation if it is one of the six and a
+shape otherwise, so the two forms cannot be confused.
+
+One agent adding `retryCount` as a `number` while another adds it as a
+`string` is two `clear` verdicts, two passing test suites, and a bug found at
+integration. Four checks catch that, all by table lookup:
+
+| check | verdict |
+|---|---|
+| same identifier, different shapes | `block` |
+| same identifier, incompatible types | `block` |
+| same enum, different members — the symmetric difference is listed | `block` |
+| **different** identifiers that normalize close together | `warn`, never `block` |
+
+The last one has a ceiling, and it is the whole design. `userId` and `userIds`
+legitimately coexist, as do `maxRetries` and `minRetries`. Under-blocking is
+recoverable — the merge conflict happens, as it does today without avise.
+Over-blocking is not: a tool that refuses a correct write is uninstalled, and
+then it catches nothing. So a near miss advises and never refuses.
+
+Normalization is a fixed table, not a heuristic — lowercase, strip separators,
+a short singular list, a five-entry abbreviation table, and a documented
+Levenshtein threshold — because two agents on two machines must reach the same
+verdict, and a benchmark run has to reproduce a year later. Identity is
+deliberately the conservative half: a block needs the *same* name, folded only
+for case and separators. The reasoning is
+[decision 27](docs/decisions.md).
 
 ## Enforcing it
 
