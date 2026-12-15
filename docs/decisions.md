@@ -130,14 +130,68 @@ A single source of truth, and no I/O import in `core`.
 
 The SDK's high-level `McpServer` API wants zod schemas. The low-level `Server`
 with `setRequestHandler` takes hand-written JSON Schema instead, so the runtime
-dependency list is exactly `better-sqlite3` and `@modelcontextprotocol/sdk`, as
+dependency list has exactly one entry, `@modelcontextprotocol/sdk`, as
 the constraints require. TypeScript is a build-time dependency only.
 
-## 11. `better-sqlite3` is pinned to `^12`
+## 11. The ledger is `node:sqlite`, and avise has no native dependency
 
-v11 publishes no prebuilt binary for Node 24 (module version 137), so a cold
-`npm install` on a current Node would need a full native toolchain. v12 ships
-the prebuild.
+**Reversed in 0.1.1.** This decision used to read *`better-sqlite3` is pinned to
+`^12`*, on the grounds that v11 publishes no prebuilt binary for Node 24 (module
+version 137), so a cold `npm install` on a current Node would need a full native
+toolchain. That reasoning was sound and the pin was correct. It was the wrong
+thing to be correct about.
+
+The pin solved *which* prebuild to fetch. It could not solve whether the
+install script that fetches it runs at all. npm 12 blocks dependency install
+scripts by default, and the failure mode is the worst shape available: the
+install reports success, and then every command that opens the ledger dies with
+`Could not locate the bindings file`. `avise init` is the first command anyone
+runs and the first one to fail. A coordination tool that is broken by its own
+documented install command has no first impression left to make.
+
+The flag — `--allow-scripts=better-sqlite3` — worked, and was shipped in 0.1.0,
+and was never a fix. It moved a packaging defect into the install instructions,
+where every single user has to carry it forever. See
+[#119](https://github.com/vivedly-labs/avise/issues/119).
+
+`node:sqlite` removes the dependency rather than configuring it. No install
+script, no prebuild to match against a module version, no compiler, no Python,
+no flag, and nothing for Dependabot to bump incorrectly. `npm install -g @avise/cli`
+works with npm 10, 11 and 12 alike, because there is nothing left to block.
+
+### What it cost
+
+Three things, listed because a reversal that only lists its wins is not a
+record of a decision.
+
+**The Node floor moved to 22.13.0.** That is the release where `node:sqlite`
+stopped requiring `--experimental-sqlite` (also 23.4.0 on the 23 line). This was
+the blocker #119 said had to be settled first, and settling it turned out to be
+cheap: 22.13.0 is inside the Node 22 LTS line, so **Node 22 is not dropped**.
+The floor goes from `>=22` to `>=22.13.0` and no supported release is lost.
+
+**`node:sqlite` is still marked experimental upstream.** This is the real cost and
+it is accepted knowingly. The mitigation is that the surface avise touches is
+deliberately tiny — `DatabaseSync`, `prepare`, `exec` — and that it has not
+changed across the 22, 23, 24 and 25 lines. The structural mitigation is
+decision 18: SQLite is behind `LedgerBackend`. If Node breaks that surface, the
+repair is confined to `packages/ledger` and nothing above the seam moves. The
+trade accepted here is a dependency that may change under us, in exchange for
+an install that is not broken for everyone today.
+
+**Two `better-sqlite3` conveniences had to be rebuilt.** `node:sqlite` has no
+`.pragma()` and no `.transaction()` helper. Pragmas become plain
+`db.exec('PRAGMA ...')`. Transactions become a private `#tx()` helper that
+issues `BEGIN IMMEDIATE` at depth 0 and a `SAVEPOINT` when nested, so the four
+existing call sites keep the same nesting semantics they relied on.
+`BEGIN IMMEDIATE` rather than `BEGIN` is load-bearing: it takes the write lock up
+front, which is what keeps decision 6's one-holder-per-scope race resolving
+through the partial unique index instead of through a deferred-lock upgrade
+failure.
+
+Also typed differently: `.all()` returns `Record<string, SQLOutputValue>[]`,
+so the row casts in `packages/ledger` widen through `as unknown as`. That is a
+narrowing of what TypeScript will vouch for and is noted rather than hidden.
 
 ## 12. Both transports drive one object
 
@@ -231,7 +285,7 @@ Written down because this is the line that erodes quietly once there is revenue
 pressure, and because decision 17 depends on it.
 
 `packages/core` imports nothing from the filesystem, the network or a database.
-`better-sqlite3` lives only in `packages/ledger`. `packages/server` depends on
+SQLite is reached only from `packages/ledger`. `packages/server` depends on
 the `LedgerBackend` interface, with `backend/local.ts` as the SQLite
 implementation behind `createBackend(config)`. That seam is the commercial
 boundary as well as the architectural one—a hosted, multi-tenant backend is a

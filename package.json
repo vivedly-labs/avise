@@ -1,16 +1,16 @@
 {
   "name": "avise-workspace",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @avise/core && npm run build -w @avise/ledger && npm run build -w @avise/hooks && npm run build -w @avise/server && npm run build -w @avise/cli",
+    "build": "npm run build -w @avise/core && npm run build -w @avise/ledger && npm run build -w @avise/hooks && npm run build -w @avise/server && npm run build -w @avise/dash && npm run build -w @avise/cli",
     "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:bench && npm run test:integration",
     "test:integration": "node --test test/integration/dist/*.test.js",
     "test:bench": "node --test \"bench/**/*.test.mjs\"",
@@ -19,15 +19,13 @@
     "bench": "node bench/run.mjs",
     "bench:select": "node bench/select.mjs",
     "bench:gap": "node bench/gap.mjs",
-    "lint": "node scripts/check-core-purity.mjs"
+    "lint": "node scripts/check-core-purity.mjs",
+    "preflight": "node scripts/preflight-release.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "fast-check": "4.11.0",
     "typescript": "^7.0.2"
-  },
-  "allowScripts": {
-    "better-sqlite3@12.11.1": true
   },
   "license": "Apache-2.0",
   "repository": {

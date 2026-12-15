@@ -27,6 +27,8 @@ const FORBIDDEN = [
   'node:process',
   'node:crypto',
   'better-sqlite3',
+  'node:sqlite',
+  'sqlite',
   '@modelcontextprotocol/sdk',
   'fs',
   'path',

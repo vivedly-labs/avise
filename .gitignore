@@ -11,3 +11,9 @@ __pycache__/
 
 # benchmark runs: evidence of one machine's run, not of the method
 bench/runs/
+
+# Launch drafts: written for review, never shipped.
+.launch/
+
+# The packaged VS Code extension, built by `npm run package -w avise-vscode`.
+*.vsix

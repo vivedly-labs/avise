@@ -262,10 +262,13 @@ gh run view <databaseId> --log-failed
 
 Common first-run failures and their causes:
 
-- **`npm ci` fails on `better-sqlite3`** — no prebuilt binary for the runner's
-  Node version. Your `package.json` pins Node 22, which has prebuilds, so this
-  should not happen. If it does, add `python-version` setup or bump
-  `better-sqlite3`.
+- **`npm ci` fails while building a native module** — it should not: avise has
+  no native dependency. The ledger is `node:sqlite`, which ships inside Node.
+  If you see a `node-gyp` invocation, something reintroduced one — find it
+  rather than adding a toolchain to the runner.
+- **`npm ci` or the test run fails with `No such built-in module: node:sqlite`**
+  — the runner is below Node 22.13.0. The `engines.node` floor is `>=22.13.0`
+  for exactly this reason; check the `node-version` in the workflow matrix.
 - **CodeQL finds nothing to build** — harmless for TypeScript; it uses the
   no-build path.
 - **`ci-gate` fails but `test` passed** — a typo in the `needs:` list.
@@ -1010,9 +1013,12 @@ gh label create "approved/infra-change" --color "5319e7" \
 Two of them exist only because of what `avise` is:
 
 - **Dependency allowlist** — any `dependencies` entry in
-  `packages/*/package.json` other than `better-sqlite3`,
-  `@modelcontextprotocol/sdk` or `@avise/*` fails the build. This is a design
-  constraint made unbreakable.
+  `packages/*/package.json` other than `@modelcontextprotocol/sdk` or
+  `@avise/*` fails the build. This is a design constraint made unbreakable.
+  The allowlist in `scripts/github/check-conventions.mjs` still names
+  `better-sqlite3` as well; it is a permitted entry nothing uses any more, kept
+  there only because editing `scripts/github/` needs the `approved/infra-change`
+  label. Removing it is a tightening, not a fix.
 - **Core purity, restated** — `npm run lint` already enforces it. The check
   repeats it so the *reason* appears on the pull request rather than only in a
   build log.

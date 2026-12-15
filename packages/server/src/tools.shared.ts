@@ -781,4 +781,58 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
       }
     },
   );
+
+  // A missing required argument used to reach SQLite as `undefined`, where the
+  // bind was rejected and the catch-all reported "This is an avise bug, not a
+  // conflict" -- pointing the caller at the ledger over a field they simply
+  // had not sent. These assert the diagnosis names the field instead.
+  test(name('a call missing a required argument is told which one'), async () => {
+    const h = await setup();
+    try {
+      const tools = h.as(h.a);
+
+      const noIntent = await callTool(tools, 'claim_scope', {
+        agent_id: h.a,
+        scopes: ['file:a=MODIFY'],
+      });
+      assert.equal(noIntent.isError, true);
+      assert.match(textOf(noIntent), /missing required argument: intent_id/);
+      assert.doesNotMatch(
+        textOf(noIntent),
+        /avise bug|bound to SQLite/,
+        'a malformed call must not be reported as an internal fault',
+      );
+      assert.match(
+        textOf(noIntent),
+        /does not mean the scope is free/,
+        'a refusal must never read as permission to write',
+      );
+
+      // Several at once are listed together, so a caller fixes one call rather
+      // than discovering the fields one failed round trip at a time.
+      const bare = await callTool(tools, 'announce_done', { agent_id: h.a });
+      assert.equal(bare.isError, true);
+      assert.match(textOf(bare), /missing required arguments: intent_id, changeset_summary/);
+
+      // Blank is absent: a stored empty scope or id is a row no later call can
+      // match, so it is refused at the boundary rather than written.
+      const blank = await callTool(tools, 'claim_scope', {
+        agent_id: h.a,
+        intent_id: '   ',
+        scopes: ['file:a=MODIFY'],
+      });
+      assert.equal(blank.isError, true);
+      assert.match(textOf(blank), /missing required argument: intent_id/);
+
+      const empty = await callTool(tools, 'declare_intent', {
+        agent_id: h.a,
+        summary: 'x',
+        scopes: [],
+      });
+      assert.equal(empty.isError, true);
+      assert.match(textOf(empty), /missing required argument: scopes/);
+    } finally {
+      await h.dispose();
+    }
+  });
 }

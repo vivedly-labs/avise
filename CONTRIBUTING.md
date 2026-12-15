@@ -134,8 +134,10 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
 
 - `packages/core` imports nothing from the filesystem, the network, or a
   database. `npm run lint` enforces this and CI runs it.
-- Runtime dependencies are exactly `better-sqlite3` and
-  `@modelcontextprotocol/sdk`. Everything else is Node's standard library.
+- The only runtime dependency is `@modelcontextprotocol/sdk`, in
+  `packages/server`. Everything else is Node's standard library, the ledger
+  included: it is SQLite through `node:sqlite`. No native module, so a plain
+  `npm install -g` needs no install script and no flag.
 - Exactly 8 MCP tools, 7 scope kinds, 6 operations. Adding one is a design
   change: open an issue first.
 - Under-block rather than over-block. An uncertain verdict returns `warn`,
@@ -146,27 +148,27 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
 - No conflict verdict may depend on mission text, and nothing in the system
   makes an LLM call. The referee is deterministic so that it is auditable.
 
-## Bumping `better-sqlite3`
+## The SQLite dependency
 
-One thing Dependabot cannot do for you. The root `package.json` carries:
+There is no longer one to bump: `node:sqlite` is part of Node. Two things
+follow, and both are easy to undo by accident.
 
-```json
-"allowScripts": { "better-sqlite3@12.11.1": true }
-```
+The `engines.node` floor is `>=22.13.0` on every manifest, not `>=22`. 22.13.0
+is the release where `node:sqlite` stopped needing `--experimental-sqlite`; on
+22.12 and earlier the import throws at startup. Lowering the floor would make
+avise unusable on exactly the versions it then claimed to support.
 
-That key is pinned to an exact version, because the point of it is to approve
-*this* package's install scripts rather than any future version's. So a
-dependency bump has to change that line in the same commit. Dependabot does not
-know the key exists, and its pull requests will not touch it.
+`node:sqlite` is still marked experimental upstream, which is a real cost and
+was accepted deliberately — see decision 11 in
+[`docs/decisions.md`](docs/decisions.md). The surface avise uses is small on
+purpose (`DatabaseSync`, `prepare`, `exec`) and the seam that would absorb a
+breaking change is `LedgerBackend`. If Node changes that surface, the port lands
+behind that interface and nothing above it moves.
 
-The failure if you forget is not loud: install scripts are simply refused for
-the new version, and `better-sqlite3` is a native module that needs them.
-
-Also check both platforms before accepting a bump. `better-sqlite3@13.2.0` was
-held here because it had no usable Windows prebuild for node 22 and fell back
-to `node-gyp rebuild`, which fails on the Windows runner while Ubuntu passes.
-Both rows of the CI matrix are load-bearing: a native dependency and a POSIX
-pre-commit hook.
+Both rows of the CI matrix are still load-bearing. The reason is now the POSIX
+pre-commit hook rather than a native build, but Windows and Ubuntu still
+disagree about enough — path separators, line endings, SQLite file locking — that
+dropping a row would hide real failures.
 
 ## Changes to CI, rulesets or scripts
 
