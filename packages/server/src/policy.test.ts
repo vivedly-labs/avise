@@ -149,9 +149,13 @@ test('max_concurrent_claims is read from [limits], and a bad value is reported',
   // where the guardrail is gone and nothing says so.
   const bad = parsePolicyToml('[limits]\nmax_concurrent_claims = "lots"\n', 'p.toml');
   assert.equal(bad.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims);
-  assert.match(bad.warnings.join('\n'), /max_concurrent_claims must be a positive number/);
+  assert.match(bad.warnings.join('\n'), /max_concurrent_claims must be a positive integer/);
 
   const zero = parsePolicyToml('[limits]\nmax_concurrent_claims = 0\n', 'p.toml');
   assert.equal(zero.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims, 'zero would block all work');
-  assert.match(zero.warnings.join('\n'), /positive number/);
+  assert.match(zero.warnings.join('\n'), /positive integer/);
+
+  const fractional = parsePolicyToml('[limits]\nmax_concurrent_claims = 0.5\n', 'p.toml');
+  assert.equal(fractional.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims);
+  assert.match(fractional.warnings.join('\n'), /positive integer/);
 });

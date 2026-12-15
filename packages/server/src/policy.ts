@@ -131,10 +131,10 @@ export function parsePolicyToml(text: string, source: string | null = null): Pol
     switch (key) {
       case 'max_concurrent_claims': {
         const n = Number(unquote(value));
-        if (Number.isFinite(n) && n > 0) policy.maxConcurrentClaims = Math.floor(n);
+        if (Number.isSafeInteger(n) && n > 0) policy.maxConcurrentClaims = n;
         else {
           policy.warnings.push(
-            `${where}: max_concurrent_claims must be a positive number — ignored`,
+            `${where}: max_concurrent_claims must be a positive integer — ignored`,
           );
         }
         break;
