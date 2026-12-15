@@ -22,12 +22,12 @@
 // most mornings. Exit 2 means `gh` itself failed, which is a different claim.
 
 import { execFileSync } from 'node:child_process';
+import { buildReport, formatReport } from './user-request-report.mjs';
 
 const MAX_DAYS = Number(process.env.AVISE_REQUEST_MAX_DAYS ?? 5);
 const AS_JSON = process.argv.includes('--json');
 const LABEL = process.env.AVISE_REQUEST_LABEL ?? 'from-user';
 const REPO = process.env.GITHUB_REPOSITORY ?? 'vivedly-labs/avise';
-const DAY_MS = 86_400_000;
 
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -52,112 +52,12 @@ try {
   process.exit(2);
 }
 
-const now = Date.now();
-const days = (iso) => Math.floor((now - Date.parse(iso)) / DAY_MS);
-
-// `gh issue list --json comments` gives each comment's author as a bare login
-// with no is_bot flag — unlike the issue's own author — so bots have to be
-// recognised by name. Getting this wrong in the lenient direction is the whole
-// ballgame: `issue-welcome` comments on every new issue within a minute, so
-// counting it as a reply would mark every request answered on arrival and this
-// script would report a permanently healthy backlog.
-const BOT_LOGINS = new Set(['github-actions', 'dependabot', 'github-advanced-security', 'claude']);
-const isBot = (login) => login.endsWith('[bot]') || BOT_LOGINS.has(login);
-
-/**
- * A comment by the issue's own author is not a response. Somebody bumping
- * their own unanswered issue is evidence of the problem, not of activity —
- * counting it would make the worst cases look like the healthiest ones.
- *
- * Bots do not count either. A triage label or a welcome comment is not somebody
- * reading what you wrote.
- */
-function lastReply(issue) {
-  const author = issue.author?.login;
-  const replies = (issue.comments ?? []).filter(
-    (c) => c.author?.login && c.author.login !== author && !isBot(c.author.login),
-  );
-  if (replies.length === 0) return null;
-  return replies
-    .map((c) => c.createdAt)
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-}
-
-const rows = issues.map((issue) => {
-  const replied = lastReply(issue);
-  return {
-    number: issue.number,
-    title: issue.title,
-    author: issue.author?.login ?? '(unknown)',
-    assignee: issue.assignees?.[0]?.login ?? null,
-    url: issue.url,
-    created_at: issue.createdAt,
-    age_days: days(issue.createdAt),
-    // Two numbers, because they answer different questions. An issue opened
-    // eight weeks ago that a maintainer replied to yesterday is fine. One
-    // opened nine days ago that nobody has answered is not.
-    answered: replied !== null,
-    last_reply_at: replied,
-    waiting_days: replied === null ? days(issue.createdAt) : days(replied),
-  };
-});
-
-// Never answered sorts above merely slow, and within each group the longest
-// wait comes first. The default view has to put the worst case on line one or
-// nobody reads past it.
-rows.sort((a, b) => {
-  if (a.answered !== b.answered) return a.answered ? 1 : -1;
-  return b.waiting_days - a.waiting_days;
-});
-
-const overdue = rows.filter((r) => r.waiting_days > MAX_DAYS);
-const unanswered = rows.filter((r) => !r.answered);
-
-const result = {
-  state: unanswered.length > 0 ? 'unanswered' : overdue.length > 0 ? 'overdue' : rows.length > 0 ? 'ok' : 'none',
-  open: rows.length,
-  unanswered: unanswered.length,
-  overdue: overdue.length,
-  oldest_waiting_days: rows.length > 0 ? Math.max(...rows.map((r) => r.waiting_days)) : null,
-  threshold_days: MAX_DAYS,
-  label: LABEL,
-  repo: REPO,
-  requests: rows,
-};
+const result = buildReport(issues, { now: Date.now(), maxDays: MAX_DAYS, label: LABEL, repo: REPO });
 
 if (AS_JSON) {
   console.log(JSON.stringify(result, null, 2));
-} else if (rows.length === 0) {
-  // Not an empty table. An empty table reads like the script is broken, and a
-  // header with no rows under it is the one output nobody can interpret.
-  console.log(`Nothing waiting: no open \`${LABEL}\` issues in ${REPO}.`);
-  console.log('  Either nobody has asked for anything, or nobody has been given a way to.');
 } else {
-  const plural = rows.length === 1 ? 'request' : 'requests';
-  console.log(`${rows.length} open user ${plural} in ${REPO}.  Threshold: ${MAX_DAYS} days waiting.`);
-  console.log('');
-  const w = (s, n) => String(s).padEnd(n).slice(0, n);
-  console.log(`  ${w('waiting', 9)}${w('age', 6)}${w('issue', 7)}${w('from', 18)}title`);
-  for (const r of rows) {
-    const mark = !r.answered ? '*' : r.waiting_days > MAX_DAYS ? '!' : ' ';
-    console.log(
-      `${mark} ${w(`${r.waiting_days}d`, 9)}${w(`${r.age_days}d`, 6)}${w(`#${r.number}`, 7)}` +
-        `${w(`@${r.author}`, 18)}${r.title}`,
-    );
-  }
-  console.log('');
-  // First reply is the promise; everything after it is upkeep. So "never
-  // answered" is called out on its own rather than folded into a slow count.
-  if (unanswered.length > 0) {
-    console.log(`  * ${unanswered.length} have had no reply from anyone but their author.`);
-  }
-  const slow = overdue.filter((r) => r.answered).length;
-  if (slow > 0) console.log(`  ! ${slow} answered once, then nothing for over ${MAX_DAYS} days.`);
-  if (unanswered.length === 0 && overdue.length === 0) {
-    console.log(`  All answered inside ${MAX_DAYS} days.`);
-  }
-  console.log('');
-  console.log('  Oldest first. Answer the top line.');
+  console.log(formatReport(result));
 }
 
 if (process.env.GITHUB_OUTPUT) {
