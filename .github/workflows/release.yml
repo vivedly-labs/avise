@@ -73,7 +73,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME#v}"
           fail=0
-          for d in core ledger server cli hooks; do
+          for d in core ledger server cli hooks dash; do
             got=$(node -p "require('./packages/$d/package.json').version")
             if [ "$got" != "$tag" ]; then
               echo "::error::packages/$d is $got but the tag says $tag"
@@ -82,14 +82,85 @@ jobs:
           done
           # The root is private and never published, but it carries a version
           # so npm sbom can build a purl for the tree root. Check it here so it
-          # cannot drift away from the five published packages unnoticed.
+          # cannot drift away from the six published packages unnoticed.
           root=$(node -p "require('./package.json').version")
           if [ "$root" != "$tag" ]; then
             echo "::error::the workspace root is $root but the tag says $tag"
             fail=1
           fi
           [ "$fail" = 0 ] || exit 1
-          echo "all five packages and the workspace root are $tag"
+          echo "all six packages and the workspace root are $tag"
+
+      # setup-node, given registry-url, writes an .npmrc containing
+      #   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+      # and exports a placeholder NODE_AUTH_TOKEN to every later step. There is
+      # no token behind it -- see the header of this file -- but npm does not
+      # know that: it sees auth already configured, skips the OIDC exchange
+      # entirely, and publishes unauthenticated. The registry then answers
+      #   404 Not Found - PUT https://registry.npmjs.org/@avise%2fcli
+      # which reads like a missing package and is really a rejected publish.
+      # That is actions/setup-node#1551, and it is what made the v0.1.1 tag
+      # fail on 2026-12-09 with trusted publishing correctly configured.
+      #
+      # Deleting the line is what re-enables OIDC. Asserting it was there first
+      # matters: if a future setup-node stops writing it, this step must fail
+      # loudly rather than silently stop being necessary.
+      - name: Drop the placeholder _authToken so npm performs the OIDC exchange
+        run: |
+          npmrc="${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
+          if [ ! -f "$npmrc" ]; then
+            echo "::error::expected setup-node to have written $npmrc"
+            exit 1
+          fi
+          if ! grep -q "_authToken" "$npmrc"; then
+            echo "::error::no _authToken line in $npmrc -- setup-node changed; re-check actions/setup-node#1551 before removing this step"
+            exit 1
+          fi
+          grep -v "_authToken" "$npmrc" > "$npmrc.stripped"
+          mv "$npmrc.stripped" "$npmrc"
+          echo "::notice::placeholder _authToken removed; npm will use OIDC"
+          # Print the file: it is safe, because the only thing in it that could
+          # have been a secret is the line just removed.
+          cat "$npmrc"
+
+      # Diagnostic, dispatch only, so it can never affect a real publish.
+      #
+      # A refused OIDC exchange is reported by npm as ENEEDAUTH -- "you need to
+      # log in" -- which hides the registry's actual reason and gives nothing to
+      # compare against the trusted-publisher settings. This prints the claims
+      # GitHub is asserting and the registry's verbatim answer, so a mismatch
+      # can be read off rather than guessed at. It prints claims, never the
+      # token.
+      - name: Show the OIDC claims and the registry's answer (dispatch only)
+        if: github.event_name != 'push'
+        env:
+          AUD: npm:registry.npmjs.org
+        run: |
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                   "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).value")
+          if [ -z "$tok" ] || [ "$tok" = "undefined" ]; then
+            echo "::error::no OIDC token issued -- id-token: write is not in effect"
+            exit 1
+          fi
+          echo "--- claims GitHub is asserting (token itself not printed) ---"
+          printf %s "$tok" | cut -d. -f2 | tr "_-" "/+" \
+            | awk '{ while (length($0) % 4) $0 = $0 "="; print }' \
+            | base64 -d 2>/dev/null \
+            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);for(const k of ['iss','aud','sub','repository','repository_owner','workflow_ref','job_workflow_ref','environment','ref','event_name'])console.log('  '+k+' = '+(j[k]===undefined?'(absent)':j[k]))})"
+          echo
+          echo "--- what the registry says to that token, per package ---"
+          for pkg in @avise/core @avise/ledger @avise/server @avise/cli @avise/hooks @avise/dash; do
+            enc=$(printf %s "$pkg" | sed "s|/|%2f|")
+            # The endpoint takes the id token as a bearer credential. Sending it
+            # in a JSON body instead earns a 400 saying the Authorization header
+            # is required, which looks like a config problem and is not one.
+            code=$(curl -sS -o /tmp/body -w "%{http_code}" -X POST \
+                     -H "Authorization: Bearer $tok" \
+                     "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$enc")
+            printf "  %-16s HTTP %s  " "$pkg" "$code"
+            # Print the body, but never a token the exchange might return.
+            node -e "const fs=require('fs');let t='';try{t=fs.readFileSync('/tmp/body','utf8')}catch(e){};try{const j=JSON.parse(t);if(j.token)j.token='<redacted>';console.log(JSON.stringify(j))}catch(e){console.log(t.slice(0,200))}"
+          done
 
       - name: Publish with provenance
         if: github.event_name == 'push'

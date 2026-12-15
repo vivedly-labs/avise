@@ -114,3 +114,57 @@ export async function runMcpRelay(opts: McpRelayOptions): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }
+
+/**
+ * Local mode: a stdio MCP server backed by this repository's own ledger.
+ *
+ * This is `avise mcp` with no `--relay`, and it is the common case. It was
+ * previously an error, which made the first thing a reader tries after the
+ * help text fail:
+ *
+ *     $ avise mcp
+ *     avise: mcp needs --relay <url>
+ *
+ * The capability was always there -- `avise-server` does exactly this -- but
+ * it was only reachable under a second binary that nothing pointed them to.
+ * Demanding a relay for the single-machine case asked people to stand up team
+ * infrastructure to coordinate agents on one laptop.
+ *
+ * Identical to the relay path except for the backend: same tools, same
+ * verdicts, same stdio contract. A relay turns this into a proxy; its absence
+ * means the ledger is local.
+ *
+ * `localContext` is split out for the same reason `relayContext` is: a test
+ * can inspect the context without attaching a transport to this process's
+ * stdio.
+ */
+export function localContext(opts: { db?: string; cwd?: string } = {}): AviseContext {
+  return createContext({
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+    ...(opts.db !== undefined ? { db: opts.db } : {}),
+  });
+}
+
+export async function runMcpLocal(opts: { db?: string; cwd?: string } = {}): Promise<void> {
+  const ctx = localContext(opts);
+  const server = await serveStdio(ctx);
+
+  // stdout belongs to the protocol; diagnostics go to stderr only.
+  process.stderr.write(
+    `avise: ready over stdio (ledger: ${ctx.paths.dbPath})` +
+      '\n' +
+      '  Local ledger. Agents sharing this repository see each other; to' +
+      '\n' +
+      '  coordinate across machines, run a relay and pass --relay.' +
+      '\n',
+  );
+
+  const shutdown = (): void => {
+    void server
+      .close()
+      .finally(() => ctx.backend.close())
+      .finally(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

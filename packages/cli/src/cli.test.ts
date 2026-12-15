@@ -1,10 +1,11 @@
 import { openLedger, type Ledger } from '@avise/ledger';
 import { AviseTools, DEFAULT_POLICY, LocalBackend, type Policy } from '@avise/server';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { detectAgents } from './detect.js';
@@ -619,4 +620,64 @@ test('avise mission set and show round-trip, and supersede keeps history', () =>
   } finally {
     r.dispose();
   }
+});
+
+// ------------------------------------------------------------------ version
+
+/**
+ * These two spawn the real entry point instead of calling a function, because
+ * the bug they pin was not in any function: `--version` carries no positional,
+ * so `command === undefined` matched the help branch first and printed the
+ * usage block with exit 2, leaving the version branch below it unreachable.
+ * Nothing short of running the process can catch that -- argument dispatch and
+ * the exit code ARE the behaviour here.
+ */
+function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const entry = fileURLToPath(new URL('./bin.js', import.meta.url));
+  const r = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+/** The version the package itself declares -- the only correct answer. */
+function declaredVersion(): string {
+  const raw = readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8');
+  return (JSON.parse(raw) as { version: string }).version;
+}
+
+for (const flag of ['--version', '-v']) {
+  test(`${flag} prints the version and nothing else, and exits 0`, () => {
+    const expected = declaredVersion();
+    const r = runCli([flag]);
+
+    assert.equal(r.status, 0, `exit code for ${flag}`);
+    // Exactly the version and a newline. Asserting equality rather than a
+    // match is the point: the regression printed the whole usage block, and a
+    // substring assertion would have passed on it.
+    assert.equal(r.stdout, `${expected}\n`);
+    assert.equal(r.stderr, '');
+    assert.doesNotMatch(r.stdout, /Usage:/);
+  });
+}
+
+test('the version comes from package.json, not a constant that can drift', () => {
+  // The release workflow refuses a tag that disagrees with the packages'
+  // package.json files and knows nothing about the CLI's source, so a
+  // hardcoded version would drift with nothing watching it.
+  const src = readFileSync(fileURLToPath(new URL('../src/bin.ts', import.meta.url)), 'utf8');
+  assert.doesNotMatch(src, /const VERSION\s*=\s*['"]/);
+  assert.match(src, /package\.json/);
+});
+
+test('--help and a bare invocation are unchanged by the version fix', () => {
+  const help = runCli(['--help']);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^avise — coordination for parallel AI coding agents/);
+  assert.match(help.stdout, /-v, --version show the version/);
+
+  // A bare `avise` still prints usage and still exits 2: it is a usage error,
+  // not a request for help, and that distinction is what the fix had to leave
+  // alone while moving the version check above it.
+  const bare = runCli([]);
+  assert.equal(bare.status, 2);
+  assert.match(bare.stdout, /Usage:/);
 });
