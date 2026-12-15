@@ -1,12 +1,29 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { demo } from './demo.js';
 import { init, renderInit } from './init.js';
-import { parseRelayUrl, runMcpRelay } from './mcp.js';
+import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
+import { ui } from './ui/index.js';
 import { checkRelay } from './relay-doctor.js';
+import { runWatch } from './watch.js';
+import { describeAvailable } from './agents/fleet.js';
+import {
+  AUTH_MODES,
+  describeAuth,
+  describeTrust,
+  isAuth,
+  isTrust,
+  TRUST_LEVELS,
+  type Auth,
+  type Trust,
+} from './agents/recipes.js';
+import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -15,14 +32,41 @@ Usage:
   avise init [--strict] [--global] [--db <path>]
                                              detect agents, wire up MCP, write AVISE.md
   avise status                               agents, held scopes, open conflicts
+  avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
+  avise dash [--port <n>] [--open]           the same in a browser, on loopback
+  avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
+  avise agents                               which agent CLIs avise can launch
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
-  avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
+  avise mcp [--db <path>]                    serve MCP over stdio, local ledger
+  avise mcp --relay <url> --token <tok>      the same, proxied to a relay
 
 Options:
+  --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
+  --for <secs>  close "avise watch" after this long. For demos and CI.
+  --port <n>    the port "avise dash" listens on. Default 7390; 0 picks a free
+                one. It binds 127.0.0.1 and refuses any other host.
+  --open        have "avise dash" open your browser too.
+  --json        have "avise dash" print one line of JSON instead of a banner,
+                for a program that starts it. Includes the token.
+  --with <id>   which agent "avise run" launches: claude or codex. Default: the
+                first one found on PATH. "avise agents" lists them.
+  --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
+                on stdin and its output is shown verbatim.
+  --trust <lvl> what a launched agent may do without asking:
+                  read   reads and plans only; refuses to write or run anything
+                  edits  may edit files; refuses to run shell commands (default)
+                  all    may edit files AND run shell commands without asking
+  --auth <mode> which credential a launched agent uses:
+                  inherit       whatever the environment already selects (default)
+                  subscription  ignore API keys in the environment and use the
+                                agent's own login, e.g. your Claude Pro or Max
+                                account. An ANTHROPIC_API_KEY left in a shell
+                                profile otherwise wins silently, and is billed.
+  --model <m>   the model to pass the agent, if it takes one.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --global      let "init" also configure an agent whose only MCP config lives
                 outside the repo, in your home directory. Off by default.
@@ -37,14 +81,70 @@ Options:
 Two agents must share one ledger to see each other. In separate git worktrees
 that means passing the same --db to each, since each worktree has its own root.
 
-Across machines they share a relay instead. "avise mcp" is for agents whose
-MCP client cannot speak the HTTP transport: it serves MCP over stdio and
-proxies every call to the relay, keeping no ledger and no cache of its own. If
-the relay cannot be reached, its tools refuse — they never report "clear",
-because a write must not be approved by a referee that was not consulted.
+"avise run" launches an agent as a child of this process, gives it your prompt,
+and opens the live view with that agent in it. From there "i" sends it another
+prompt and "n" launches a second one, so one terminal supervises the fleet.
+
+Because avise started the processes, it knows when one dies -- and an agent that
+dies holding a lease has its claims released within seconds instead of at the
+end of a thirty-minute lease. That is the whole reason to launch agents through
+avise rather than beside it: nothing else can see both the process table and the
+claims at once.
+
+"avise mcp" is the MCP server. With no --relay it serves this repository's
+own ledger over stdio, which is what an agent on one machine needs; that is
+the command to put in an MCP client's config, and "avise init" writes it for
+the agents it finds.
+
+Across machines agents share a relay instead. "avise mcp --relay" serves the
+same tools over the same stdio, but proxies every call to the relay and keeps
+no ledger and no cache of its own — for agents whose MCP client cannot speak
+the HTTP transport. If the relay cannot be reached, its tools refuse — they
+never report "clear", because a write must not be approved by a referee that
+was not consulted.
 `;
 
-const VERSION = '0.1.0';
+/**
+ * The version is read from this package's own package.json rather than kept in
+ * a constant here.
+ *
+ * A constant is a second place for the version to live, and nothing keeps the
+ * two in step: the release workflow's guard refuses to publish when a tag
+ * disagrees with the five packages' package.json files, and it has no idea
+ * this file exists. So a constant drifts silently and `avise --version` starts
+ * lying about which build you are running -- which is the one question it is
+ * asked, usually while someone is reporting a bug.
+ *
+ * `../package.json` resolves the same way in both layouts that matter: from a
+ * clone it is packages/cli/package.json, and from an install it is the
+ * installed package's own manifest, since npm always ships package.json
+ * whatever `files` says.
+ */
+function readVersion(): string {
+  const manifest = new URL('../package.json', import.meta.url);
+  let raw: string;
+  try {
+    raw = readFileSync(manifest, 'utf8');
+  } catch (err) {
+    fail(
+      `could not read its own package.json at ${manifest.pathname}: ${(err as Error).message}`,
+      'That means this install is incomplete. Reinstall avise.',
+    );
+  }
+  let version: unknown;
+  try {
+    version = (JSON.parse(raw) as { version?: unknown }).version;
+  } catch (err) {
+    fail(`its own package.json is not valid JSON: ${(err as Error).message}`);
+  }
+  // Refused rather than guessed at. Printing a placeholder would be worse than
+  // failing: it reads as a real answer, and it is the answer somebody pastes
+  // into a bug report.
+  if (typeof version !== 'string' || version.trim() === '') {
+    fail('its own package.json has no version field', 'That means this install is incomplete.');
+  }
+  return version;
+}
 
 function fail(message: string, hint?: string): never {
   process.stderr.write(`avise: ${message}\n${hint ? `       ${hint}\n` : ''}`);
@@ -71,6 +171,16 @@ try {
       constraint: { type: 'string', multiple: true },
       'non-goal': { type: 'string', multiple: true },
       author: { type: 'string' },
+      theme: { type: 'string' },
+      for: { type: 'string' },
+      with: { type: 'string' },
+      cmd: { type: 'string' },
+      trust: { type: 'string' },
+      auth: { type: 'string' },
+      model: { type: 'string' },
+      port: { type: 'string' },
+      open: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -82,13 +192,18 @@ try {
 const { values, positionals } = parsed;
 const command = positionals[0];
 
+// Before the help branch, and that order is the whole fix. `--version` carries
+// no positional, so `command === undefined` held first and printed the usage
+// block with exit 2 -- the version check below it was unreachable for the one
+// invocation anybody writes. A flag the help text documents answered with the
+// help text, under a failing exit code, reads as a broken install.
+if (values.version) {
+  process.stdout.write(`${readVersion()}\n`);
+  process.exit(0);
+}
 if (values.help || command === undefined || command === 'help') {
   process.stdout.write(USAGE);
   process.exit(command === undefined && !values.help ? 2 : 0);
-}
-if (values.version) {
-  process.stdout.write(`${VERSION}\n`);
-  process.exit(0);
 }
 
 const dbOpt = values.db !== undefined ? { db: values.db } : {};
@@ -141,8 +256,201 @@ switch (command) {
   }
 
   case 'status':
-    emit(withLedger((ledger) => status(ledger)));
+    emit(withLedger((ledger) => status(ledger, Date.now(), ui())));
     break;
+
+  case 'agents': {
+    const { available, hint } = describeAvailable();
+    const out: string[] = [];
+    if (available.length === 0) {
+      out.push(hint ?? 'No agent CLI was found on PATH.');
+    } else {
+      out.push('avise can launch these, found on PATH:');
+      for (const a of available) {
+        out.push(`  ${a.recipe.id.padEnd(8)} ${a.recipe.label}`);
+        out.push(`           ${a.bin}`);
+        out.push(`           ${a.recipe.fidelity}`);
+      }
+      out.push('');
+      out.push(`  avise run "<prompt>" --with ${available[0]!.recipe.id}`);
+    }
+    out.push('');
+    out.push('Trust levels for --trust:');
+    for (const t of TRUST_LEVELS) out.push(`  ${t.padEnd(6)} ${describeTrust(t)}`);
+    process.stdout.write(`${out.join('\n')}\n`);
+    process.exit(0);
+    break;
+  }
+
+  case 'run':
+  case 'watch': {
+    const paths = resolvePaths({ ...dbOpt });
+    ensureDbDir(paths.dbPath);
+    let watchLedger: Ledger;
+    try {
+      watchLedger = openLedger(paths.dbPath);
+    } catch (err) {
+      fail(
+        `could not open the ledger at ${paths.dbPath}: ${(err as Error).message}`,
+        'Run `avise init` to create it, or `avise doctor` for a full check.',
+      );
+    }
+    const secs = values.for === undefined ? undefined : Number(values.for);
+    if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
+      fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
+    }
+
+    // The trust level is validated before anything is launched, and the
+    // error names the three values. A typo that fell through to a default
+    // would hand an agent more or less authority than was asked for, and
+    // the person would have no way to tell from the screen which it was.
+    let trust: Trust = 'edits';
+    if (values.trust !== undefined) {
+      if (!isTrust(values.trust)) {
+        fail(
+          `--trust wants one of ${TRUST_LEVELS.join(", ")}, not "${values.trust}"`,
+          TRUST_LEVELS.map((t) => `${t}: ${describeTrust(t)}`).join('; '),
+        );
+      }
+      trust = values.trust;
+    }
+
+    // Validated here for the same reason trust is: a typo that fell through
+    // to the default would silently bill an API account for work a
+    // subscription already covers, and nothing on screen would say so.
+    let auth: Auth = 'inherit';
+    if (values.auth !== undefined) {
+      if (!isAuth(values.auth)) {
+        fail(
+          `--auth wants one of ${AUTH_MODES.join(', ')}, not "${values.auth}"`,
+          AUTH_MODES.map((a) => `${a}: ${describeAuth(a)}`).join('; '),
+        );
+      }
+      auth = values.auth;
+    }
+    if (values.auth !== undefined && command === 'watch') {
+      fail(
+        '--auth applies to an agent being launched, and watch launches none.',
+        'Did you mean: avise run "<prompt>" --auth subscription?',
+      );
+    }
+
+    const prompt = positionals.slice(1).join(' ').trim();
+    if (command === 'run' && prompt === '' && values.cmd === undefined) {
+      fail(
+        'run needs a prompt',
+        'avise run "add retry handling to the payment client" --trust edits',
+      );
+    }
+    if (command === 'watch' && prompt !== '') {
+      fail(
+        `watch takes no prompt. Did you mean: avise run "${prompt}"?`,
+        'avise watch shows the board; avise run also launches an agent.',
+      );
+    }
+
+    // The MCP config avise wrote, if it is there. Handing it to the child
+    // is what gives a launched agent the avise tools without the user
+    // having to configure anything -- and an agent without them is an
+    // agent this view can watch but not referee.
+    const mcpCandidate = join(paths.repoRoot, '.mcp.json');
+    const mcpConfig = existsSync(mcpCandidate) ? mcpCandidate : null;
+
+    try {
+      await runWatch({
+        ledger: watchLedger,
+        cwd: paths.repoRoot,
+        mcpConfig,
+        ...(values.theme !== undefined ? { theme: values.theme } : {}),
+        ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
+        ...(command === 'run'
+          ? {
+              launch: {
+                prompt,
+                trust,
+                auth,
+                ...(values.with !== undefined ? { recipeId: values.with } : {}),
+                ...(values.cmd !== undefined ? { command: values.cmd } : {}),
+                ...(values.model !== undefined ? { model: values.model } : {}),
+              },
+            }
+          : {}),
+      });
+    } finally {
+      watchLedger.close();
+    }
+    process.exit(0);
+    break;
+  }
+
+  case 'dash': {
+    if (positionals.length > 1) {
+      fail(
+        `dash takes no arguments, but got "${positionals.slice(1).join(' ')}"`,
+        'avise dash --port 7390 --open',
+      );
+    }
+    const port = parsePort(values.port);
+    if ('error' in port) {
+      fail(port.error, 'Use --port 0 to let the operating system pick a free one.');
+    }
+
+    // Imported here rather than at the top so that `avise status` on a broken
+    // install does not fail on a dashboard it was never going to open.
+    const { openDash } = await import('@avise/dash');
+
+    let handle;
+    try {
+      handle = await openDash({ ...dbOpt, port: port.port });
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e.code === 'EADDRINUSE') {
+        fail(
+          `port ${port.port} is already in use`,
+          'Another avise dash may already be running. Use --port <n>, or --port 0 for any free port.',
+        );
+      }
+      if (e.code === 'EACCES') {
+        fail(
+          `this user may not bind port ${port.port}`,
+          'Ports below 1024 need privileges. Pick a higher one with --port <n>.',
+        );
+      }
+      fail(`could not start the dashboard: ${e.message}`);
+    }
+
+    if (values.json === true) {
+      // One line, for a program. The VS Code extension reads exactly this.
+      process.stdout.write(
+        `${dashJson({
+          url: handle.url,
+          port: handle.port,
+          token: handle.token,
+          repoRoot: handle.repoRoot,
+          dbPath: handle.dbPath,
+        })}\n`,
+      );
+    } else {
+      const opened = values.open === true ? openInBrowser(handle.url) : false;
+      process.stdout.write(
+        `${dashBanner(ui(), {
+          url: handle.url,
+          port: handle.port,
+          repoRoot: handle.repoRoot,
+          dbPath: handle.dbPath,
+          opened,
+        }).join('\n')}\n`,
+      );
+    }
+
+    await untilInterrupted();
+    // Closes the server, ends every open stream, and closes the ledger. The
+    // last one matters on Windows, where an open SQLite handle keeps a file
+    // lock on .avise/ledger.db after the process looks finished.
+    await handle.close();
+    process.stdout.write(`${ui().muted('  dashboard stopped.')}\n`);
+    break;
+  }
 
   case 'mission': {
     const sub = positionals[1] ?? 'show';
@@ -211,11 +519,21 @@ switch (command) {
   }
 
   case 'mcp': {
+    // No --relay is the single-machine case, not a mistake: serve this
+    // repository's own ledger. Requiring a relay here meant `avise mcp`
+    // failed outright, and sent someone coordinating two agents on one
+    // laptop off to stand up a server they do not need.
     if (values.relay === undefined) {
-      fail(
-        'mcp needs --relay <url>',
-        'avise mcp --relay http://relay.internal:7391 --token <join-token>',
-      );
+      if (values.token !== undefined) {
+        fail(
+          '--token has no meaning without --relay',
+          'The token authenticates the network hop to a relay. Local stdio ' +
+            'carries no credential: the process boundary is the credential.',
+        );
+      }
+      // Never `emit`: stdout belongs to the MCP protocol from here on.
+      await runMcpLocal(dbOpt);
+      break;
     }
     const relay = parseRelayUrl(values.relay);
     if ('error' in relay) fail(relay.error, relay.hint);
@@ -249,7 +567,7 @@ switch (command) {
         );
       }
       const checks = await checkRelay({ url: relay.url, token });
-      emit(doctor(null, null, { ...dbOpt, relay: { url: relay.url, checks } }));
+      emit(doctor(null, null, { ...dbOpt, relay: { url: relay.url, checks } }, ui()));
       break;
     }
 
@@ -263,7 +581,7 @@ switch (command) {
       ledgerError = (err as Error).message;
     }
     try {
-      emit(doctor(ledger, ledgerError, { ...dbOpt }));
+      emit(doctor(ledger, ledgerError, { ...dbOpt }, ui()));
     } finally {
       ledger?.close();
     }

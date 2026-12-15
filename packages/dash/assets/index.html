@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>avise</title>
+    <link rel="stylesheet" href="/app.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111317'/%3E%3Cpath d='M9 22 16 9l7 13' stroke='%236ea8fe' stroke-width='2.5' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <!--
+      The token is written into the document by the server, which replaces the
+      placeholder below. It is not in a cookie on purpose: a cookie rides along
+      with every forged cross-site request, which is exactly the attack the
+      X-Avise-Token header exists to stop.
+    -->
+    <script id="boot" type="application/json">
+      { "token": "__AVISE_TOKEN__" }
+    </script>
+
+    <header class="bar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M9 23 16 8l7 15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
+          <circle cx="16" cy="26" r="2" fill="currentColor" />
+        </svg>
+        <span class="wordmark">avise</span>
+        <span id="repo" class="repo" title=""></span>
+      </div>
+      <div class="bar-right">
+        <div id="counts" class="counts"></div>
+        <span id="health" class="pill">&hellip;</span>
+        <span id="link" class="link" title="stream status"><i class="dot"></i><span>connecting</span></span>
+      </div>
+    </header>
+
+    <main>
+      <section id="attention-section" class="panel attention" hidden>
+        <h2>Needs attention</h2>
+        <div id="conflicts"></div>
+      </section>
+
+      <div class="grid">
+        <section class="panel">
+          <h2>Agents <span id="agent-count" class="tag"></span></h2>
+          <div id="agents" class="agents"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Activity</h2>
+          <ol id="feed" class="feed"></ol>
+        </section>
+      </div>
+
+      <section class="panel">
+        <h2>Held scopes <span id="claim-count" class="tag"></span></h2>
+        <div id="claims" class="table-wrap"></div>
+      </section>
+
+      <section id="mission-section" class="panel" hidden>
+        <h2>Mission</h2>
+        <div id="mission"></div>
+      </section>
+    </main>
+
+    <dialog id="arb" class="arb">
+      <form method="dialog">
+        <h3>Resolve conflict</h3>
+        <p id="arb-what" class="arb-what"></p>
+        <label for="arb-why">
+          What was decided? Both agents are shown this verbatim, so write the
+          decision, not an acknowledgement.
+        </label>
+        <textarea id="arb-why" rows="3" placeholder="agent_b takes the file; agent_a rebases after"></textarea>
+        <p id="arb-error" class="arb-error" hidden></p>
+        <menu>
+          <button value="cancel" class="btn">Cancel</button>
+          <button id="arb-go" value="go" class="btn primary" type="button">Record and release</button>
+        </menu>
+      </form>
+    </dialog>
+
+    <footer class="foot">
+      <span id="served">loopback only &middot; nothing leaves this machine</span>
+    </footer>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+# The npm side of the same list as .vscodeignore.
+#
+# This package is private and is never published to npm, but it is still a
+# workspace, so `npm pack --workspaces` packs it and the release preflight
+# inspects what came out. Without this, the compiled tests ship in that
+# tarball and preflight fails the whole tree.
+src/
+scripts/
+tsconfig.json
+.vscodeignore
+*.vsix
+dist/**/*.test.js
+dist/**/*.test.js.map
+dist/**/*.test.d.ts

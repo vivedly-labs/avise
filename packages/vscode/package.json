@@ -1,0 +1,169 @@
+{
+  "name": "avise-vscode",
+  "displayName": "avise",
+  "version": "0.1.2",
+  "private": true,
+  "type": "commonjs",
+  "publisher": "vivedly-labs",
+  "description": "See which agent holds which file, and what is blocked, without leaving the editor.",
+  "license": "Apache-2.0",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=22.13.0"
+  },
+  "categories": [
+    "Other",
+    "SCM Providers"
+  ],
+  "keywords": [
+    "agents",
+    "ai",
+    "coordination",
+    "claude",
+    "codex"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git",
+    "directory": "packages/vscode"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.avise/ledger.db",
+    "workspaceContains:AVISE.md"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "avise",
+          "title": "avise",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "avise": [
+        {
+          "id": "avise.board",
+          "name": "Fleet",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "avise.board",
+        "contents": "No ledger yet.\n\n[Run avise init](command:avise.init)\n\navise stops two agents from editing the same thing at the same time. [Read more](https://github.com/vivedly-labs/avise#readme)."
+      }
+    ],
+    "commands": [
+      {
+        "command": "avise.refresh",
+        "title": "avise: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "avise.openDashboard",
+        "title": "avise: Open Dashboard in Browser",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "avise.runAgent",
+        "title": "avise: Run an Agent Here…",
+        "icon": "$(play)"
+      },
+      {
+        "command": "avise.watch",
+        "title": "avise: Open the Live Board in a Terminal"
+      },
+      {
+        "command": "avise.resolveConflict",
+        "title": "avise: Resolve a Conflict…"
+      },
+      {
+        "command": "avise.showMission",
+        "title": "avise: Show the Mission"
+      },
+      {
+        "command": "avise.init",
+        "title": "avise: Initialise This Repository"
+      },
+      {
+        "command": "avise.restart",
+        "title": "avise: Restart the Connection"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "avise.runAgent",
+          "when": "view == avise.board",
+          "group": "navigation@1"
+        },
+        {
+          "command": "avise.openDashboard",
+          "when": "view == avise.board",
+          "group": "navigation@2"
+        },
+        {
+          "command": "avise.refresh",
+          "when": "view == avise.board",
+          "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "avise.restart",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "avise",
+      "properties": {
+        "avise.path": {
+          "type": "string",
+          "default": "avise",
+          "markdownDescription": "The `avise` executable. An absolute path if it is not on your `PATH`."
+        },
+        "avise.db": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Ledger to read, passed as `--db`. Leave empty for `<repo>/.avise/ledger.db`. Set this when two git worktrees must share one ledger."
+        },
+        "avise.refreshSeconds": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "How often to re-read the ledger."
+        },
+        "avise.decorateExplorer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Badge files in the Explorer that another agent currently holds."
+        },
+        "avise.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the local avise server when a workspace with a ledger opens."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/**/*.test.js\"",
+    "package": "npx --yes @vscode/vsce@^3 package --no-dependencies --out avise-vscode.vsix"
+  },
+  "devDependencies": {
+    "@avise/dash": "0.1.2",
+    "@types/vscode": "^1.90.0"
+  }
+}
