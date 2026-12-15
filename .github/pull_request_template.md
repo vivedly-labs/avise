@@ -16,6 +16,6 @@ Fixes #
 
 - [ ] `packages/core` still has no filesystem, network, or database import
 - [ ] No new runtime dependency beyond Node built-ins and the existing package allowlist
-- [ ] No new contract shape beyond the documented five
+- [ ] No new MCP tool, scope kind, or operation beyond 8 / 9 / 6; no new contract shape beyond five
 - [ ] A design decision this makes is recorded in `docs/decisions.md`
 - [ ] No verdict depends on mission text
