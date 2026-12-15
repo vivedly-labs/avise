@@ -216,7 +216,8 @@ test('scopes it cannot map are named, not silently passed over', async () => {
     assert.equal(report.unmappable.length, 2);
 
     const out = render(ui(), report, Date.now());
-    assert.match(out.text, /VERIFIED/);
+    assert.match(out.text, /PATHS MATCH/);
+    assert.match(out.text, /Path-only check/);
     assert.match(out.text, /not checked: 2 scopes/, 'a clean run must still disclose the gap');
     assert.match(out.text, /symbol:PaymentService/);
     assert.match(out.text, /containment analysis/);

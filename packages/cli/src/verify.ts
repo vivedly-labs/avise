@@ -172,7 +172,7 @@ export function render(u: Ui, report: VerifyReport, now: number): CommandOutput 
 
   if (report.clean) {
     lines.push(
-      `${u.ok('VERIFIED')}  ${report.agentName} did what it declared`,
+      `${u.ok('PATHS MATCH')}  ${report.agentName}'s changed paths were declared`,
       '',
       `  intent   ${u.muted(report.intentId)}`,
       `  summary  ${report.summary}`,
@@ -231,6 +231,11 @@ export function render(u: Ui, report: VerifyReport, now: number): CommandOutput 
       `  ${u.muted('containment analysis over a parsed tree, which is not built yet.')}`,
     );
   }
+
+  lines.push(
+    '',
+    `  ${u.muted('Path-only check: this command does not infer whether a file was modified, deleted or renamed.')}`,
+  );
 
   return { text: lines.join('\n'), code: report.clean ? 0 : 1 };
 }

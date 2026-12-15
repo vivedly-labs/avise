@@ -415,10 +415,13 @@ it can sit in CI.
 
 `guard` is the pre-write check; `verify` is its post-hoc counterpart.
 
-**Only `file:` scopes are verified so far.** Mapping a changed line range back
-to a `symbol:` or `interface:` scope needs containment analysis over a parsed
-tree, which is not built yet. The command names the scopes it could not check
-rather than letting its silence read as a pass.
+**This verifies file paths, not operation types.** Git's name-only diff cannot
+tell whether an existing file was modified, replaced or extended, so the
+report does not claim to verify that distinction. It also checks only `file:`
+scopes so far: mapping a changed line range back to a `symbol:` or `interface:`
+scope needs containment analysis over a parsed tree, which is not built yet.
+The command names the scopes it could not check rather than letting its
+silence read as a pass.
 
 ## Policy
 
