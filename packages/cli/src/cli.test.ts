@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { arbitrate, doctor, guard, intent, missionSet, missionShow, status } from './commands.js';
 import { detectAgents } from './detect.js';
+import { installPreCommitHook, installPrepareCommitMsgHook, PRE_COMMIT_HOOK } from './hooks.js';
 import { init, renderInit } from './init.js';
 
 function policy(over: Partial<Policy> = {}): Policy {
@@ -45,6 +46,27 @@ function ledgerIn(dir: string): Ledger {
 }
 
 // --------------------------------------------------------------------- init
+
+test('strict hooks install from a linked worktree', () => {
+  const r = repo();
+  try {
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: r.dir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: r.dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd: r.dir, stdio: 'ignore' });
+    const linked = join(r.dir, 'linked');
+    execFileSync('git', ['worktree', 'add', '--detach', linked, 'HEAD'], { cwd: r.dir, stdio: 'ignore' });
+
+    const pre = installPreCommitHook(linked);
+    const prepare = installPrepareCommitMsgHook(linked);
+    assert.equal(pre.kind, 'created');
+    assert.equal(prepare.kind, 'created');
+    assert.match(pre.path, /hooks[\\/]pre-commit$/u);
+    assert.match(prepare.path, /hooks[\\/]prepare-commit-msg$/u);
+    assert.equal(readFileSync(pre.path, 'utf8'), PRE_COMMIT_HOOK);
+  } finally {
+    r.dispose();
+  }
+});
 
 test('init detects Claude Code and writes a merged MCP config', () => {
   const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
