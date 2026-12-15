@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseRelayUrl, relayContext } from './mcp.js';
+import { localContext, parseRelayUrl, relayContext } from './mcp.js';
 
 /**
  * Relay-client mode.
@@ -94,6 +94,32 @@ test('the proxy still reads the repository policy, which the relay cannot see', 
     assert.equal(ctx.policy.onBlock, 'warn');
     assert.equal(existsSync(join(r.dir, '.avise', 'ledger.db')), false, 'still no ledger');
   } finally {
+    r.dispose();
+  }
+});
+
+// `avise mcp` with no --relay used to exit 2 with "mcp needs --relay <url>",
+// so the first command a reader tries after the help text failed, and the
+// single-machine case looked like it required a relay server. It does not.
+test('mcp with no relay serves the local ledger rather than refusing', async () => {
+  const r = repo();
+  let ctx;
+  try {
+    ctx = localContext({ cwd: r.dir });
+
+    assert.ok(
+      !(ctx.backend instanceof RemoteBackend),
+      'with no relay the backend is local, not a proxy',
+    );
+    // The ledger is this repository's, so two agents launched here see each
+    // other -- which is the whole point of the local mode.
+    assert.equal(existsSync(join(r.dir, '.avise')), true);
+    assert.match(ctx.paths.dbPath, /ledger.db$/);
+  } finally {
+    // Close before dispose: an open SQLite handle makes the temp directory
+    // undeletable on Windows, which fails the test for a reason unrelated to
+    // what it asserts.
+    if (ctx !== undefined) await ctx.backend.close();
     r.dispose();
   }
 });

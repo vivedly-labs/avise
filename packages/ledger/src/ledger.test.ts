@@ -521,6 +521,23 @@ test('recordObservation appends the event and moves the counter together', () =>
   ledger.close();
 });
 
+test('a failed counter write rolls back its event', () => {
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+  ledger.db.exec(`CREATE TRIGGER reject_counter BEFORE INSERT ON counters
+    BEGIN SELECT RAISE(ABORT, 'counter write rejected'); END`);
+
+  assert.throws(() => ledger.recordObservation({
+    actor: a.id,
+    type: 'write.blocked',
+    payload: { normKey: 'file:src/pay.ts' },
+    counter: COUNTERS.writeBlocked,
+  }), /counter write rejected/);
+  assert.equal(ledger.events().filter((event) => event.type === 'write.blocked').length, 0);
+  assert.equal(ledger.counter(COUNTERS.writeBlocked), 0);
+  ledger.close();
+});
+
 test('a counter accumulates, and an unseen counter reads zero rather than undefined', () => {
   const ledger = fresh();
   const { a } = withAgents(ledger);

@@ -17,6 +17,7 @@ export const EVENT_TYPES = [
   'intent.done',
   'intent.status',
   'mission.set',
+
   // Enforcement. Appended by `avise guard`, so they only exist where the
   // hooks are installed: a ledger with none of these is an unenforced
   // repository, not a compliant one, and anything computing a rate from them
@@ -25,6 +26,16 @@ export const EVENT_TYPES = [
   'write.blocked',
   'write.override',
   'scope.queried',
+
+  // The supervised-process events. `avise run` launches agents itself, so it
+  // can record what no agent reports about itself: that it started, that it
+  // died, and that avise freed what it was holding. The last is the one that
+  // matters when reading the log afterwards -- it is the difference between
+  // "the lease lapsed" and "the process was gone and avise acted".
+  'process.started',
+  'process.exited',
+  'process.reaped',
+
 ] as const;
 
 /**
