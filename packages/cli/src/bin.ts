@@ -8,6 +8,7 @@ import { init, renderInit } from './init.js';
 import { ui } from './ui/index.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
+import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
 import {
   AUTH_MODES,
   describeAuth,
@@ -275,6 +276,16 @@ switch (command) {
       process.stdout.write(
         `${JSON.stringify(
           {
+            builtInRoles: BUILT_IN_AGENT_ROLES.map((role) => ({
+              id: role.id,
+              label: role.label,
+              kind: role.kind,
+              description: role.description,
+              skills: role.skills,
+              spawn: role.spawn,
+              defaultTrust: role.defaultTrust,
+              canWrite: role.canWrite,
+            })),
             installed: available.map((a) => ({
               id: a.recipe.id,
               label: a.recipe.label,
@@ -301,6 +312,13 @@ switch (command) {
     }
 
     const out: string[] = [];
+    out.push('avise built-in agent roles:');
+    for (const role of BUILT_IN_AGENT_ROLES) {
+      const mode = role.spawn === 'user' ? 'add from menu' : `auto · ${role.spawn}`;
+      out.push(`  ${role.id.padEnd(20)} ${role.label} · ${mode}`);
+      out.push(`                       ${role.description}`);
+    }
+    out.push('');
     if (available.length === 0) {
       out.push(hint ?? 'No agent CLI was found on PATH.');
     } else {
