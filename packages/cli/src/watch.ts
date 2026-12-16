@@ -21,7 +21,9 @@
  * animating at the data rate would stutter.
  */
 
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 
 import { formatDuration } from '@avise/core';
 import type { Ledger, LedgerStatus, EventRow } from '@avise/ledger';
@@ -103,6 +105,8 @@ export interface WatchSnapshot {
 }
 
 export interface WatchViewState {
+  /** Human-readable project identity shown in the top bar. */
+  readonly projectName?: string;
   /** Index into the open-conflict list, or -1 for nothing selected. */
   readonly selected: number;
   readonly showPets: boolean;
@@ -446,6 +450,7 @@ function header(u: Ui, snap: WatchSnapshot, state: WatchViewState): string[] {
   const live = breathe(state.elapsed, 2000) > 0.45 ? u.ok(u.g.ok) : u.muted(u.g.ok);
 
   const bits: string[] = [
+    u.accent(state.projectName ?? 'workspace'),
     `${live} ${u.muted('live')}`,
     `${u.accent(String(s.agents.length))} ${u.muted(s.agents.length === 1 ? 'agent' : 'agents')}`,
     `${u.ok(String(s.heldScopes.length))} ${u.muted('held')}`,
@@ -1009,6 +1014,10 @@ export interface RunWatchOptions {
   readonly cwd?: string;
   /** Handed to launched agents so they get avise's own MCP tools. */
   readonly mcpConfig?: string | null;
+  /** Human-readable project identity for the header and terminal title. */
+  readonly projectName?: string;
+  /** Open directly into the project brief flow. */
+  readonly projectPage?: boolean;
   /** Launch an agent as soon as the view opens. This is `avise run`. */
   readonly launch?: {
     readonly recipeId?: string;
@@ -1250,6 +1259,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   const screen = new Screen();
   const started = Date.now();
   let state: WatchViewState = baseState(started, {
+    projectName: opts.projectName ?? basename(cwd),
     selected: snap.status.openConflicts.length > 0 ? 0 : -1,
   });
   let flashUntil = 0;
@@ -1584,6 +1594,39 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     state = { ...state, savedAgents: null };
     dirty = true;
   };
+
+  const openProjectTab = (): boolean => {
+    if (process.platform !== 'win32') return false;
+    const wt = findOnPath('wt.exe');
+    if (wt === null || process.argv[1] === undefined) return false;
+    const projectDir = join(cwd, '.avise', 'projects', `new-${Date.now()}`);
+    const projectDb = join(projectDir, 'ledger.db');
+    mkdirSync(projectDir, { recursive: true });
+    const child = spawn(
+      wt,
+      [
+        'new-tab',
+        '--title',
+        'Avise · new project',
+        '--startingDirectory',
+        cwd,
+        '--',
+        process.execPath,
+        process.argv[1],
+        'watch',
+        '--project-page',
+        '--project-name',
+        'new project',
+        '--db',
+        projectDb,
+      ],
+      { detached: true, stdio: 'ignore', windowsHide: true },
+    );
+    child.unref();
+    return true;
+  };
+
+  if (opts.projectPage) openLauncher(null, 'project');
 
 
   const focusAgent = (index: number, open: boolean): void => {
@@ -2019,7 +2062,11 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       return;
     }
     if (k.name === 'char' && k.ch === 'P') {
-      openLauncher(null, 'project');
+      if (openProjectTab()) {
+        flash('Opened a separate project tab.', 'ok');
+      } else {
+        openLauncher(null, 'project');
+      }
       return;
     }
     if (k.name === 'char' && (k.ch === 'i' || k.ch === 'c')) {
