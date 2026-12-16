@@ -2295,6 +2295,15 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     fleet.reconcile(ledger);
     if (projectAgentIds !== undefined) {
       let changed = false;
+      const diskRoster = loadProjectRoster(opts.projectRosterPath);
+      if (diskRoster !== undefined) {
+        for (const agentId of diskRoster) {
+          if (!projectAgentIds.has(agentId)) {
+            projectAgentIds.add(agentId);
+            changed = true;
+          }
+        }
+      }
       for (const session of fleet.sessions()) {
         if (session.ledgerAgentId !== null && !projectAgentIds.has(session.ledgerAgentId)) {
           projectAgentIds.add(session.ledgerAgentId);
