@@ -13,7 +13,13 @@ import {
   writeIfChanged,
   type Change,
 } from './fsutil.js';
-import { CLAUDE_HOOK_SETTINGS, PRE_COMMIT_HOOK, installClaudeHook, installPreCommitHook } from './hooks.js';
+import {
+  CLAUDE_HOOK_SETTINGS,
+  PRE_COMMIT_HOOK,
+  installClaudeHook,
+  installPreCommitHook,
+  installStrictPolicy,
+} from './hooks.js';
 
 export interface InitOptions {
   cwd?: string;
@@ -156,6 +162,10 @@ export function init(opts: InitOptions = {}): InitResult {
   );
 
   if (opts.strict === true) {
+    // The exemptions go in before the hooks that would enforce against them,
+    // so the first write after `--strict` is already judged against the
+    // policy rather than blocked by its absence.
+    changes.push(installStrictPolicy(paths.aviseDir));
     changes.push(installClaudeHook(repoRoot));
     changes.push(installPreCommitHook(repoRoot));
   }
@@ -206,7 +216,19 @@ export function renderInit(result: InitResult, strict: boolean): string {
     lines.push('  Restart your agent so it picks up the new MCP server.');
   }
 
-  if (!strict) {
+  if (strict) {
+    lines.push('');
+    lines.push('  Strict mode is on. The two hooks are deliberately asymmetric:');
+    lines.push('    a write avise could not check is REFUSED — the referee must not approve');
+    lines.push('      what it could not see.');
+    lines.push('    a commit avise could not check is ALLOWED — a broken referee must never');
+    lines.push('      stop you saving your work.');
+    lines.push('  A write with no claim is refused either way. Ask why, before it bites:');
+    lines.push('    avise guard --explain <path>');
+    lines.push('  Noisy paths are exempt in .avise/policy.toml. Every refusal and every');
+    lines.push('  override is counted; `avise doctor` reports the override rate, and above');
+    lines.push('  20% the matrix is wrong rather than your agents.');
+  } else {
     lines.push('');
     lines.push('  avise is advisory by default: agents must choose to call it.');
     lines.push('  Run `avise init --strict` to also block writes that no claim covers.');

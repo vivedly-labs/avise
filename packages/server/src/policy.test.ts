@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { TOOL_SPECS } from './descriptions.js';
-import { DEFAULT_POLICY, loadPolicy, parsePolicyToml } from './policy.js';
+import {
+  DEFAULT_POLICY,
+  allowedPathPatterns,
+  loadPolicy,
+  parsePolicyToml,
+} from './policy.js';
 import { resolvePaths } from './paths.js';
 
 test('parsePolicyToml reads the documented keys', () => {
@@ -138,4 +143,62 @@ test('exactly the eight documented tools are exposed, each with a usable descrip
     TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
     ['query_scope', 'check_conflicts', 'get_mission'],
   );
+});
+
+// ------------------------------------------------------------------- [paths]
+
+test('[paths] is read in order, and only allow or claim are accepted', () => {
+  const p = parsePolicyToml(
+    `
+[paths]
+"package-lock.json" = "allow"
+"dist/**"           = "allow"
+"src/**"            = "claim"
+`,
+    'policy.toml',
+  );
+  assert.deepEqual(p.paths, [
+    { pattern: 'package-lock.json', rule: 'allow' },
+    { pattern: 'dist/**', rule: 'allow' },
+    { pattern: 'src/**', rule: 'claim' },
+  ]);
+  assert.deepEqual(allowedPathPatterns(p), ['package-lock.json', 'dist/**']);
+  assert.deepEqual(p.warnings, []);
+});
+
+test('a misspelled path rule is a warning, and the path still needs a claim', () => {
+  // The unsafe reading of an unreadable rule would be to widen the exemption.
+  // A typo must never be able to do that silently.
+  const p = parsePolicyToml('[paths]\n"dist/**" = "alow"\n', 'policy.toml');
+  assert.deepEqual(p.paths, []);
+  assert.deepEqual(allowedPathPatterns(p), []);
+  assert.equal(p.warnings.length, 1);
+  assert.match(p.warnings[0]!, /still needs a claim/);
+});
+
+test('[paths] and [overrides] stay separate, because they answer different questions', () => {
+  const p = parsePolicyToml(
+    '[overrides]\n"file:src/gen.ts" = "warn"\n\n[paths]\n"vendor/**" = "allow"\n',
+    'policy.toml',
+  );
+  assert.deepEqual(p.overrides, { 'file:src/gen.ts': 'warn' });
+  assert.deepEqual(allowedPathPatterns(p), ['vendor/**']);
+});
+
+test('[paths] is read from JSON too', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avise-policy-'));
+  try {
+    writeFileSync(
+      join(dir, 'policy.json'),
+      JSON.stringify({ paths: { 'dist/**': 'allow', 'src/**': 'claim' } }),
+    );
+    assert.deepEqual(allowedPathPatterns(loadPolicy(dir)), ['dist/**']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('defaults exempt nothing: a repo with no policy enforces every path', () => {
+  assert.deepEqual(allowedPathPatterns(parsePolicyToml('', null)), []);
+  assert.deepEqual(DEFAULT_POLICY.paths, []);
 });

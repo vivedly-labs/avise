@@ -55,8 +55,10 @@ export { exposureWarning, isExposedHost } from './bind.js';
 export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
 export {
   DEFAULT_POLICY,
+  allowedPathPatterns,
   loadPolicy,
   parsePolicyToml,
+  type PathRule,
   type Policy,
 } from './policy.js';
 export {

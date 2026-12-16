@@ -1,5 +1,12 @@
 export { Ledger, openLedger, DEFAULT_LEASE_SECONDS, EXPIRED_GRACE_MS } from './ledger.js';
-export { EVENT_TYPES, type EventType } from './events.js';
+export {
+  COUNTERS,
+  EVENT_TYPES,
+  type CounterName,
+  type EventType,
+  type OverrideReason,
+} from './events.js';
+export type { ReadOnlyLedger } from './readonly.js';
 export type {
   Agent,
   ClaimRow,

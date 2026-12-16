@@ -169,3 +169,26 @@ CREATE TABLE IF NOT EXISTS server_secrets (
 );
 
 PRAGMA user_version = 2;
+
+-- ---------------------------------------------------------------------------
+-- Migration 3 — enforcement counters.
+--
+-- Additive, and every statement is IF NOT EXISTS, so this file still applies
+-- cleanly to an empty database and to a v2 ledger that predates enforcement.
+--
+-- The events table already records every refusal and every override, so these
+-- counters are strictly derived data. They exist because `avise doctor` runs
+-- on every install and prints the override rate, and scanning the whole
+-- append-only log to show one number would make the command slower the longer
+-- the project has been honest. Each counter is incremented in the same
+-- transaction as its event, so a drift between the two is itself a finding
+-- rather than a rounding error.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS counters (
+  name       TEXT PRIMARY KEY,
+  value      INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+PRAGMA user_version = 3;

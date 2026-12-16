@@ -447,6 +447,30 @@ Running one for a team, how agents join, and a worked two-host example:
 [`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
 --token <tok>` checks reachability, the token and clock skew, each with the fix.
 
+
+
+## Auditing it
+
+Every verdict avise ever gave is in an append-only event log, and two commands
+read it back:
+
+```bash
+avise replay                   # what happened, in order, with durations
+avise replay --conflict <id>   # one conflict: both declarations, the rule, the ruling
+avise blame src/payments.ts    # who claimed this file, under which intent
+```
+
+Both read the ledger and never write to it. Both take `--json`.
+
+This is the answer to "why should I trust the referee?" — you don't have to.
+And when the log has holes, because an agent crashed or a ledger was restored
+from a backup, `replay` says so above the timeline rather than present a
+fragment as the whole story.
+
+Full contract, including what the log does **not** contain:
+[`docs/audit.md`](docs/audit.md).
+
+
 ## Layout
 
 | package | what it is |
@@ -454,12 +478,16 @@ Running one for a team, how agents join, and a worked two-host example:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
+
+| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / replay / blame / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
 | `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
+
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
+Strict mode, the hooks and the override rate: [`docs/enforcement.md`](docs/enforcement.md).
+Auditing the event log: [`docs/audit.md`](docs/audit.md).
 Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
 
 ## Benchmark

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { arbitrate, doctor, missionSet, missionShow, status } from './commands.js';
+import { guard } from './guard.js';
 import { detectAgents } from './detect.js';
 import { init, renderInit } from './init.js';
 
@@ -188,7 +189,12 @@ test('init --strict installs the blocking hooks, and is still idempotent', () =>
     assert.match(settings, /claude-pretooluse/);
     assert.match(settings, /Write\|Edit/);
     const preCommit = readFileSync(join(r.dir, '.git', 'hooks', 'pre-commit'), 'utf8');
-    assert.match(preCommit, /avise guard --agent/);
+    assert.match(preCommit, /avise_guard guard --agent/);
+    // Resolved at install time rather than assumed on PATH: a guard the hook
+    // cannot find exits 127, which the hook allows, and a commit check that
+    // never runs is enforcement in name only.
+    assert.match(preCommit, /^ {4}"[^"]*node[^"]*" "[^"]*guard-cli\.mjs" "\$@"$/mi);
+    assert.match(preCommit, /guard-cli\.mjs/);
     assert.match(preCommit, /AVISE_SKIP/, 'a human can always get past it');
 
     const second = init({ cwd: r.dir, home: r.dir, strict: true });
@@ -337,6 +343,7 @@ test('guard exits 0 for a file the agent holds, and 1 for one it does not', asyn
       agent: a,
       file: join(r.dir, 'src', 'pay.ts'),
       repoRoot: r.dir,
+      policy: policy(),
     });
     assert.equal(allowed.code, 0);
     assert.match(allowed.text, /^ALLOWED {2}src\/pay\.ts/);
@@ -345,6 +352,7 @@ test('guard exits 0 for a file the agent holds, and 1 for one it does not', asyn
       agent: a,
       file: join(r.dir, 'src', 'other.ts'),
       repoRoot: r.dir,
+      policy: policy(),
     });
     assert.equal(denied.code, 1);
     assert.match(denied.text, /^DENIED {2}src\/other\.ts/);
@@ -377,7 +385,12 @@ test('guard names the other agent when someone else holds the file', async () =>
       scopes: ['file:src/pay.ts=MODIFY'],
     });
 
-    const out = guard(ledger, { agent: b, file: join(r.dir, 'src', 'pay.ts'), repoRoot: r.dir });
+    const out = guard(ledger, {
+      agent: b,
+      file: join(r.dir, 'src', 'pay.ts'),
+      repoRoot: r.dir,
+      policy: policy(),
+    });
     assert.equal(out.code, 1);
     assert.match(out.text, /agent_a holds this file: MODIFY/);
     assert.match(out.text, /"add retry wrapper to payment failures"/);
@@ -388,6 +401,7 @@ test('guard names the other agent when someone else holds the file', async () =>
       agent: 'not-an-agent',
       file: join(r.dir, 'src', 'pay.ts'),
       repoRoot: r.dir,
+      policy: policy(),
     });
     assert.equal(unknown.code, 1);
     assert.match(unknown.text, /No agent is registered/);
@@ -420,6 +434,7 @@ test('guard normalizes Windows separators to the scope key form', async () => {
       agent: a,
       file: join(r.dir, 'src', 'deep', 'nested.ts'),
       repoRoot: r.dir,
+      policy: policy(),
     });
     assert.equal(out.code, 0, 'a native path must match a posix scope key');
     ledger.close();

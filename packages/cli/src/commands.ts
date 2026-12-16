@@ -1,6 +1,11 @@
-import { formatDuration, parseScope } from '@avise/core';
+import {
+  formatDuration,
+  overrideHealth,
+  parseScope,
+  OVERRIDE_RATE_EMERGENCY,
+} from '@avise/core';
 import type { Ledger } from '@avise/ledger';
-import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
+import { allowedPathPatterns, loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
 import { detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
@@ -158,6 +163,7 @@ export function status(
   return { text: lines.join('\n'), code: 0 };
 }
 
+
 /**
  * A lease as a bar plus the time left, coloured by how much is left.
  *
@@ -238,6 +244,7 @@ export function guard(ledger: Ledger, opts: GuardOptions): CommandOutput {
 
   return { code: 1, text: lines.join('\n') };
 }
+
 
 // ---------------------------------------------------------------- arbitrate
 
@@ -375,6 +382,79 @@ function configuredLedgerMatches(
     if (samePath(value, dbPath)) return true;
   }
   return false;
+}
+
+/**
+ * The override rate, as a sentence that says what to do about it.
+ *
+ * Not a number in a table. The person reading `avise doctor` is usually
+ * already annoyed, and the alternative action available to them is
+ * `avise init` without `--strict`. So a high rate has to read as what it is —
+ * evidence that avise is refusing writes it should allow — and the fix has to
+ * point at the two real remedies rather than at turning enforcement off.
+ */
+function overrideDiagnosis(
+  counts: {
+    allowed: number;
+    blocked: number;
+    skipped: number;
+    policyAllowed: number;
+  },
+  hookInstalled: boolean,
+): Diagnosis[] {
+  const health = overrideHealth(counts);
+  const out: Diagnosis[] = [];
+
+  if (health.rate === null) {
+    // Zero observations is not a 0% override rate. It is the most flattering
+    // possible lie: it means no write was ever checked.
+    out.push({
+      level: 'ok',
+      what: 'override rate: not measured — no write has been checked yet',
+      ...(hookInstalled
+        ? {}
+        : { fix: 'Run `avise init --strict` to install the hooks that observe writes.' }),
+    });
+    return out;
+  }
+
+  const pct = (health.rate * 100).toFixed(0);
+  const sample = `${counts.skipped} override${counts.skipped === 1 ? '' : 's'} of ${health.decisions} refusal${health.decisions === 1 ? '' : 's'}`;
+
+  if (health.emergency) {
+    out.push({
+      level: 'warn',
+      what:
+        `override rate ${pct}% (${sample}) — above ${(OVERRIDE_RATE_EMERGENCY * 100).toFixed(0)}%, ` +
+        'which means the matrix is wrong, not that people are careless',
+      fix:
+        'Agents are being refused writes they should be allowed, and are routing around ' +
+        'avise. Run `avise guard --explain <path>` on a path that keeps being overridden. ' +
+        'If a claim should never have been needed there, add it to [paths] in ' +
+        '.avise/policy.toml; if the refusal is wrong for another reason, that is a matrix ' +
+        'bug worth an issue. Do not answer this by removing the hooks.',
+    });
+  } else {
+    out.push({ level: 'ok', what: `override rate ${pct}% (${sample})` });
+  }
+
+  if (counts.policyAllowed > 0) {
+    // Reported on its own line, never folded into the rate above: a policy
+    // exemption is a decision already made and written down, and counting it
+    // as a rejection of avise's verdict would park this number permanently in
+    // the red for any repository that honestly exempts its lockfiles.
+    out.push({
+      level: 'ok',
+      what: `${counts.policyAllowed} write${counts.policyAllowed === 1 ? '' : 's'} allowed by a [paths] exemption, not counted in the rate`,
+    });
+  }
+
+  out.push({
+    level: 'ok',
+    what: `${counts.allowed} write${counts.allowed === 1 ? '' : 's'} were covered by a claim`,
+  });
+
+  return out;
 }
 
 /**
@@ -546,14 +626,47 @@ export function doctor(
   const shim = join(paths.repoRoot, '.avise', 'hooks', 'claude-pretooluse.mjs');
   const settings = readText(join(paths.repoRoot, '.claude', 'settings.json'));
   const hookInstalled = fileExists(shim) && settings !== null && settings.includes('claude-pretooluse');
+  const preCommit = fileExists(join(paths.repoRoot, '.git', 'hooks', 'pre-commit'));
   found.push(
     hookInstalled
-      ? { level: 'ok', what: 'strict mode: the PreToolUse hook will block uncovered writes' }
+      ? {
+          level: 'ok',
+          what:
+            'strict mode: an uncovered write is refused, and so is one avise could not check',
+        }
       : {
           level: 'ok',
           what: 'advisory mode: agents must choose to call avise (run `avise init --strict` to enforce it)',
         },
   );
+  if (hookInstalled && !preCommit) {
+    found.push({
+      level: 'warn',
+      what: 'the write hook is installed but the git pre-commit hook is not',
+      fix: 'Run `avise init --strict`. Without it an agent can write nothing and still commit everything.',
+    });
+  }
+
+  // --- path exemptions
+  const allowed = allowedPathPatterns(policy);
+  if (allowed.length > 0) {
+    found.push({
+      level: 'ok',
+      what:
+        allowed.length === 1
+          ? `1 path exemption needs no claim: ${allowed[0]!}`
+          : `${allowed.length} path exemptions need no claim: ${allowed.join(', ')}`,
+    });
+  }
+
+  // --- the override rate
+  //
+  // This goes last among the checks because it is the one a reader should
+  // leave with. Everything above says whether avise is installed; this says
+  // whether it is working.
+  if (ledger !== null) {
+    found.push(...overrideDiagnosis(ledger.enforcementCounts(), hookInstalled));
+  }
 
   // --- gitignore
   const gitignore = readText(join(paths.repoRoot, '.gitignore'));

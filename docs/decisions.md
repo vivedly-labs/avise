@@ -521,6 +521,9 @@ must not resolve to "yes" on a surface whose job is deciding who may write.
 
 ## 24. The relay fails closed; the pre-commit hook fails open
 
+> Extended by decision 30, which applies the same reasoning to the *write*
+> hook and reaches the opposite answer from the commit hook.
+
 **Decision.** When the relay cannot be reached, every tool returns an error
 naming the relay URL and stating that coordination is unavailable. It never
 returns `clear`, never an empty conflict list, and never a structured payload
@@ -607,6 +610,194 @@ case is filtered out and then missed when it counts.
 
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
+
+## 26. Replay reconstructs from the event log alone, and never from live state
+
+`avise replay` and `avise blame` answer from `events` and nothing else. They do
+not consult `claims`, `conflicts` or `intents`, even though all three hold the
+same facts in a shape that is easier to query.
+
+The reason is what the commands are for. avise asks an agent to accept a
+verdict it did not compute and asks a human to accept an arbitration record as
+the account of what happened. The only thing that makes either worth anything
+is that somebody holding a copy of the audit trail can recompute the account
+and get the same answer. A report that joins the log against current table
+state is not reproducible from the trail: the tables are the referee's working
+memory, and they are mutable by design.
+
+So the reconstruction is a pure function in `packages/core` — the same place
+and for the same reason as the referee itself, where the purity lint makes a
+clock, a filesystem or a database a build failure rather than a convention.
+
+Two consequences worth naming:
+
+- **Both sides of a conflict are read out of `intent.declared` rows**, not out
+  of the `conflicts` table, even though the table stores them directly.
+- **`avise blame` answers for released and expired claims**, which live-state
+  reads cannot: `scopeHolders` only knows about leases held right now, and the
+  moment a block most needs explaining is after the lease has gone.
+
+## 27. An audit path is typed against a ledger subset, because the obvious reads mutate
+
+`Ledger.status()`, `activeScopes()`, `scopeHolders()` and `heldFor()` each call
+`expireStaleLeases()`, which UPDATEs `claims` and appends `claim.expired`
+rows. That follows from decision 5 — expiry is lazy, so a read is the thing
+that notices a lapsed lease — and it is correct: a crashed agent must not be
+able to wedge the repository.
+
+It is also a trap for a read-only command. The first `avise replay` on a ledger
+holding a stale lease would append entries and then print them back as history:
+the one failure an audit command cannot be allowed to have.
+
+Remembering which four methods are unsafe is a convention, and conventions
+lose. So `packages/ledger` exports `ReadOnlyLedger` — `events`, `agents`,
+`getAgent`, every one a single indexed SELECT — and the audit commands take
+that. `Ledger` satisfies it structurally, so no call site changed; what changed
+is that reaching for a mutating method from inside `replay` or `blame` is now a
+compile error.
+
+A test sets up a lease that lapsed an hour ago, runs every audit command,
+asserts `events` and `claims` are byte-identical, and then expires the lease by
+hand to prove the setup was not vacuous.
+
+## 28. A replay says when it is incomplete, rather than looking complete
+
+The hard part of replay is not the timeline. It is that an event log can be
+missing rows — a ledger restored from a backup, a copied half-written file, a
+truncated WAL — and a partial history rendered in the same confident shape as a
+complete one is worse than no history at all. The reader draws conclusions from
+an absence that is really ignorance.
+
+`events.seq` is an autoincrementing primary key and the schema forbids UPDATE
+and DELETE (decision 7), which together make damage *detectable*: a hole in the
+sequence cannot be produced by anything avise does. So replay checks for five
+kinds of it — missing rows, a log that starts mid-stream, a clock that went
+backwards, an actor that never registered, and a closing record whose opening
+record is absent — and prints the findings above the timeline, with the count of
+rows provably gone.
+
+Nothing is repaired and nothing is inferred away. The findings are data in the
+`--json` shape too, so a tool can refuse to aggregate a damaged log.
+
+The same principle governs the other absence, and it is the more common one: on
+an advisory install there is no guard hook, so no write was ever observed and
+none appears in the timeline. Replay says, in those words, that an absent write
+means "not observed" and never "did not happen" — the same failure
+`docs/leaderboard.md` names for the metrics.
+
+## 29. `--since <ref>` maps a git ref to a time window, and says so every time
+
+The event log holds no commits, so scoping a replay by a git ref can only mean
+one thing: resolve the ref to its commit time and filter by timestamp. That is
+genuinely useful for finding the right stretch of log, and genuinely misleading
+if a reader takes it for a statement about a commit — work in a commit may have
+been declared before it was authored, an unrelated event may sit inside the
+window, and a rebase moves the boundary.
+
+Rather than drop the flag or pretend the mapping is exact, the output names the
+window it resolved, says the scoping is by commit time and not by content, and
+points at the unscoped run. An unresolvable ref is an error carrying git's own
+message, never an empty timeline: "nothing happened then" and "wrong ref" must
+not look alike.
+
+## 30. The write hook fails closed; the commit hook fails open
+
+**Decision.** `avise init --strict` installs two hooks that fail in opposite
+directions when avise itself cannot be reached:
+
+| situation | write (`PreToolUse`) | commit (`pre-commit`) |
+|---|---|---|
+| nothing covers it | refuse | refuse |
+| the referee could not be reached | **refuse** | **allow** |
+
+`avise guard` grew a fourth exit code to make this expressible: `3`, "the
+referee could not reach a verdict", distinct from `1`, "nothing covers this
+file". The write hook refuses on anything but `0`; the commit hook refuses
+only on `1`.
+
+**Why this is written down.** Decision 24 established fail-open for the
+commit hook and fail-closed for the relay, on the grounds of *when* each gate
+runs. That reasoning was right and it was incompletely applied: the write
+hook was shipped failing open, with a comment saying so, because it sits in
+the same file as the commit hook and inherited its rule.
+
+It is the wrong rule there. The write hook runs *before* the work exists,
+which puts it on the relay's side of decision 24's own distinction, not the
+commit hook's. A write avise could not check has not been approved by avise;
+it has not been looked at. Exiting `0` reports "checked, allowed" to an agent
+about to overwrite another agent's in-progress work, and makes the one
+guarantee avise sells — nobody writes outside a claim — conditional on the
+ledger never being corrupt, the shim never being renamed and node never
+failing to start.
+
+**The same rule has to hold all the way down.** Fixing the hook alone would
+have left the hole one layer lower: `.avise/hooks/guard-cli.mjs` answered a
+load failure with `process.exit(0) // fail open`, and the path it looked in
+only existed when avise was a dependency of the repository it guarded — which
+is the uncommon case. In most repositories strict mode could not find the
+guard, exited `0`, and silently approved every write while reporting success.
+The launcher now resolves the CLI at install time and exits `3` when it
+cannot load. A layer that lies about itself defeats every layer above it.
+
+**What keeps the asymmetry from being quietly reverted.** A comment is not
+enough for two scripts in one file. The table above is at the top of
+`packages/hooks/src/templates.ts`, each hook's own text names what the other
+one does, and the test suite asserts the catch-all arm of the commit hook
+contains no `exit 1` and that the write hook never describes itself as
+failing open. Whoever changes one has to read why the other is different.
+
+## 31. An escape hatch is counted, not closed
+
+**Decision.** Strict mode ships with three ways past a refusal — claim the
+scope, exempt the path in `[paths]`, or override once with `AVISE_SKIP` /
+`AVISE_OVERRIDE` — and every one of the latter two appends an event and
+increments a counter. `avise doctor` reports the override rate, and above
+roughly 20% it says the matrix is wrong.
+
+**Why.** The failure mode for an enforcement tool is not being bypassed. It
+is being *uninstalled*, and the thing that gets it uninstalled is refusing
+writes it should have allowed. A lockfile is rewritten by `npm install`, not
+by a plan; a generated file has no author to coordinate with, so a claim over
+it coordinates nothing. The first time an agent is blocked from one, the
+rational response is `avise init` without `--strict`, and one noisy path has
+then cost the repository its enforcement entirely.
+
+So the valve is narrow, declared in advance, and measured. A high override
+rate is not a discipline metric and the output refuses to read as one: it
+means avise is wrong and people are routing around it, and the `fix:` points
+at widening `[paths]` or filing a matrix bug, never at removing the hooks.
+
+**Two things are kept out of the ratio, deliberately.** Policy allowances are
+a decision the human already made and wrote down, not a rejection of a
+verdict; folding routine lockfile writes into the rate would park an honest
+repository permanently above the threshold, and an alarm that is always on is
+an alarm nobody reads. And zero observations is reported as `not measured`,
+never as 0%: reporting zero there would be the most flattering lie available,
+since it means the hook is not installed.
+
+**Recording never changes a verdict.** The event and the counter are written
+in one transaction so they cannot drift, and a failure to write reaches
+stderr while the exit code stands. A telemetry bug must not turn an ALLOWED
+into a block — and it must not be silent either, because a ledger that
+stopped recording while reporting a healthy override rate is a ledger lying
+about enforcement.
+
+## 32. `guard --explain` answers the question, and records nothing
+
+**Decision.** `avise guard --explain <path>` prints the scope key the path
+normalizes to, the `[paths]` patterns tried, who holds a claim bearing on it
+and under which intent, and what each hook would do. It exits `0` whatever
+the verdict and appends nothing.
+
+**Why.** A refusal that cannot be interrogated gets turned off. The guard
+already printed a good denial, but only in the middle of an agent's tool
+call, to a log the human may never read; a person whose write was blocked had
+the choice of reading the matrix source or abandoning strict mode. The
+normalization is shown first because a surprising scope key is one of the
+commonest causes of a surprising refusal.
+
+Exit `0` and no event, because asking is not writing: a question must not
+move the override rate that exists to explain it.
 
 ## Deliberately not built in v0.1
 

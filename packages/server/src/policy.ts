@@ -16,13 +16,42 @@ export interface Policy {
   onBlock: 'refuse' | 'warn';
   /** How many blocks on one scope before `avise status` flags it for a human. */
   escalateAfter: number;
-  /** Per-normKey verdict ceilings for noisy paths. Only ever downgrades. */
+  /**
+   * Per-normKey verdict ceilings, applied inside the referee. Only ever
+   * downgrades a verdict.
+   *
+   * Not to be confused with `paths` below. `overrides` changes what the
+   * matrix concludes about a scope two agents both declared; `paths` exempts
+   * a file from needing a claim at all. Different layers, different
+   * questions; `docs/governance.md` spells out which to reach for.
+   */
   overrides: Record<string, Verdict>;
+  /**
+   * Per-path exemptions for the guard, in the order they were written: the
+   * first pattern that matches decides.
+   *
+   * These exist because strict mode is otherwise all-or-nothing, and the
+   * first thing it blocks is the thing nobody wants to declare a claim for. A
+   * lockfile is rewritten by `npm install`, not by a plan; `dist/` is
+   * generated; `vendor/` is somebody else's code. A generated file has no
+   * author to coordinate with, so a claim over it coordinates nothing. The
+   * first time an agent is blocked from a lockfile it never meant to edit,
+   * the human switches strict mode off for the whole repository — so the
+   * valve has to be narrow, declared in advance, and recorded.
+   */
+  paths: Array<{ pattern: string; rule: PathRule }>;
   /** Where the policy was read from, or null when defaults are in force. */
   source: string | null;
   /** Lines the parser could not understand, surfaced by `avise doctor`. */
   warnings: string[];
 }
+
+/**
+ * `allow`: a write here needs no claim. `claim`: it does, which is the
+ * default. Two values and no third, so there is no middle state to reason
+ * about when deciding whether enforcement still means anything.
+ */
+export type PathRule = 'allow' | 'claim';
 
 export const DEFAULT_POLICY: Readonly<Policy> = Object.freeze<Policy>({
   leaseSeconds: 1800,
@@ -30,6 +59,7 @@ export const DEFAULT_POLICY: Readonly<Policy> = Object.freeze<Policy>({
   onBlock: 'refuse',
   escalateAfter: 2,
   overrides: {},
+  paths: [],
   source: null,
   warnings: [],
 });
@@ -41,9 +71,27 @@ function defaults(): Policy {
     onBlock: DEFAULT_POLICY.onBlock,
     escalateAfter: DEFAULT_POLICY.escalateAfter,
     overrides: {},
+    paths: [],
     source: null,
     warnings: [],
   };
+}
+
+function asPathRule(value: string, where: string, warnings: string[]): PathRule | null {
+  const v = unquote(value).toLowerCase();
+  if (v === 'allow' || v === 'claim') return v;
+  // Deliberately not defaulted to `allow`. A typo must never silently widen
+  // an exemption: the safe reading of an unreadable rule is that the path
+  // still needs a claim.
+  warnings.push(
+    `${where}: "${value}" is not a path rule (expected allow or claim) — ignored, so this path still needs a claim`,
+  );
+  return null;
+}
+
+/** The `[paths]` patterns whose rule is `allow`, in the order written. */
+export function allowedPathPatterns(policy: Policy): string[] {
+  return policy.paths.filter((p) => p.rule === 'allow').map((p) => p.pattern);
 }
 
 function unquote(raw: string): string {
@@ -92,7 +140,7 @@ export function parsePolicyToml(text: string, source: string | null = null): Pol
     const header = /^\[([^\]]+)\]$/.exec(line);
     if (header) {
       section = header[1]!.trim().toLowerCase();
-      if (section !== 'overrides') {
+      if (section !== 'overrides' && section !== 'paths') {
         policy.warnings.push(`${where}: unknown section [${header[1]!}] — ignored`);
       }
       continue;
@@ -109,6 +157,12 @@ export function parsePolicyToml(text: string, source: string | null = null): Pol
     if (section === 'overrides') {
       const verdict = asVerdict(value, where, policy.warnings);
       if (verdict !== null) policy.overrides[key] = verdict;
+      continue;
+    }
+
+    if (section === 'paths') {
+      const rule = asPathRule(value, where, policy.warnings);
+      if (rule !== null) policy.paths.push({ pattern: key, rule });
       continue;
     }
 
@@ -170,6 +224,14 @@ function fromJson(text: string, source: string): Policy {
 
   const escalate = num(parsed['escalate_after'] ?? parsed['escalateAfter']);
   if (escalate !== null && escalate >= 0) policy.escalateAfter = escalate;
+
+  const paths = parsed['paths'];
+  if (paths && typeof paths === 'object' && !Array.isArray(paths)) {
+    for (const [k, v] of Object.entries(paths as Record<string, unknown>)) {
+      const rule = asPathRule(String(v), `${source} paths.${k}`, policy.warnings);
+      if (rule !== null) policy.paths.push({ pattern: k, rule });
+    }
+  }
 
   const overrides = parsed['overrides'];
   if (overrides && typeof overrides === 'object') {
