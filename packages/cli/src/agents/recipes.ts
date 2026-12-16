@@ -22,7 +22,8 @@
  *     reaches a shell.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { claudeAdapter, codexAdapter, plainAdapter, type Adapter } from './protocol.js';
@@ -439,10 +440,36 @@ export const CODEX_RECIPE: Recipe = {
   modelHints: Object.freeze([]),
   subscriptionLogin: CODEX_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
-    const argv: string[] = ['exec', '--json', '--skip-git-repo-check'];
+    // These are Codex top-level options. They must precede `exec`: the
+    // `exec resume` subcommand does not accept them after the thread id.
+    // Codex also rejects --approve-for-me together with --sandbox, so the
+    // trust modes are deliberately mutually exclusive here:
+    //   read  -> read-only sandbox
+    //   edits -> automatic review (which owns workspace-write)
+    //   all   -> explicit dangerous bypass
+    const argv: string[] = [];
+    if (req.trust === 'read') {
+      argv.push('--sandbox', CODEX_SANDBOX.read);
+    } else if (req.trust === 'edits') {
+      argv.push('--approve-for-me');
+    } else {
+      argv.push('--dangerously-bypass-approvals-and-sandbox');
+    }
+    if (req.mcpConfig !== null) {
+      // Codex does not consume Claude's .mcp.json format. Its CLI accepts
+      // project MCP servers as TOML overrides, so pass the same bundled
+      // bridge directly and keep the ledger path relative to the repo.
+      const launcher = process.argv[1] ?? 'avise';
+      const serverArgs = [launcher, 'mcp', '--db', '.avise/ledger.db'];
+      argv.push(
+        '-c',
+        `mcp_servers.avise.command=${JSON.stringify(process.execPath)}`,
+        '-c',
+        `mcp_servers.avise.args=${JSON.stringify(serverArgs)}`,
+      );
+    }
+    argv.push('exec', '--json', '--skip-git-repo-check');
     if (req.resume) argv.push('resume', req.sessionId);
-    argv.push('--sandbox', CODEX_SANDBOX[req.trust]);
-    if (req.trust === 'all') argv.push('--dangerously-bypass-approvals-and-sandbox');
     const model = safeToken(req.model);
     if (model !== null) argv.push('--model', model);
     argv.push('-');
@@ -541,6 +568,33 @@ export function findOnPath(
         const upper = join(dir, name + ext);
         if (existsSync(upper)) return upper;
       }
+    }
+  }
+
+  // On Windows, the Codex VS Code extension ships a real executable but does
+  // not add its versioned extension directory to PATH. Treat that install as
+  // a normal Codex install so users do not have to edit PATH just to make the
+  // launcher see an agent they already installed.
+  if (name === 'codex' && platform === 'win32') {
+    const profile = env['USERPROFILE'] ?? homedir();
+    const extensionRoot = join(profile, '.vscode', 'extensions');
+    try {
+      const candidates = readdirSync(extensionRoot)
+        .filter((entry) => entry.toLowerCase().startsWith('openai.chatgpt-'))
+        .sort()
+        .reverse();
+      for (const entry of candidates) {
+        const candidate = join(
+          extensionRoot,
+          entry,
+          'bin',
+          'windows-x86_64',
+          'codex.exe',
+        );
+        if (existsSync(candidate)) return candidate;
+      }
+    } catch {
+      // A missing or unreadable extension directory is simply not an install.
     }
   }
   return null;

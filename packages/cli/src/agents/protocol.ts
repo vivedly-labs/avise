@@ -268,6 +268,56 @@ export const codexAdapter: Adapter = (line) => {
   const inner = (msg['msg'] ?? msg) as Record<string, unknown>;
   const kind = typeof inner['type'] === 'string' ? (inner['type'] as string) : '';
 
+  // Current Codex JSON events use the Responses-style envelope. Keep the
+  // legacy mappings below because installed Codex versions can emit either
+  // format while a user upgrades.
+  if (kind === 'thread.started') {
+    return [{
+      kind: 'ready',
+      model: null,
+      tools: 0,
+      sessionId: typeof inner['thread_id'] === 'string' ? (inner['thread_id'] as string) : null,
+    }];
+  }
+  if (kind === 'item.completed' || kind === 'item.started') {
+    const item = (inner['item'] ?? {}) as Record<string, unknown>;
+    const itemType = typeof item['type'] === 'string' ? (item['type'] as string) : '';
+    if (itemType === 'agent_message' && typeof item['text'] === 'string') {
+      return [{ kind: 'text', text: oneLine(item['text'] as string) }];
+    }
+    if (itemType === 'reasoning' && typeof item['text'] === 'string') {
+      return [{ kind: 'thinking', text: oneLine(item['text'] as string, 200) }];
+    }
+    if (itemType === 'command_execution') {
+      const command = typeof item['command'] === 'string' ? item['command'] as string : '';
+      return [{ kind: 'tool', name: 'shell', detail: oneLine(command), avise: false }];
+    }
+    if (itemType === 'file_change' || itemType === 'patch_apply') {
+      const changes = item['changes'];
+      const files = changes !== null && typeof changes === 'object' ? Object.keys(changes as object) : [];
+      return [{ kind: 'tool', name: 'patch', detail: oneLine(files.join('  ')), avise: false }];
+    }
+    if (itemType === 'mcp_tool_call') {
+      const name = typeof item['name'] === 'string' ? item['name'] as string : 'mcp';
+      const server = typeof item['server'] === 'string' ? item['server'] as string : '';
+      return [{
+        kind: 'tool',
+        name: shortToolName(name),
+        detail: toolDetail(shortToolName(name), item['arguments']),
+        avise: isAviseTool(name) || server === 'avise',
+      }];
+    }
+    return [];
+  }
+  if (kind === 'turn.completed') {
+    return [{ kind: 'turn-end', ok: true, summary: 'done', costUsd: null, turns: null, durationMs: null }];
+  }
+  if (kind === 'turn.failed') {
+    const error = (inner['error'] ?? {}) as Record<string, unknown>;
+    const message = typeof error['message'] === 'string' ? error['message'] as string : 'the agent turn failed';
+    return [{ kind: 'turn-end', ok: false, summary: oneLine(message, 200), costUsd: null, turns: null, durationMs: null }];
+  }
+
   if (kind === 'session_configured' || kind === 'task_started') {
     return [
       {

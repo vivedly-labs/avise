@@ -21,6 +21,8 @@
  */
 
 export { createBackend, LocalBackend, type BackendConfig, type LedgerBackend } from './backend/index.js';
+export { createContext, type AviseContext } from './context.js';
+export { serveHttp, serveStdio, type HttpServerOptions } from './mcp.js';
 
 export { DEFAULT_POLICY, loadPolicy, parsePolicyToml, type Policy } from './policy.js';
 

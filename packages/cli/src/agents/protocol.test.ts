@@ -214,6 +214,21 @@ test('codex events map onto the same vocabulary', () => {
   assert.deepEqual(codexAdapter(JSON.stringify({ msg: { type: 'something_else' } })), []);
 });
 
+test('current Codex events end a turn instead of leaving the TUI in starting', () => {
+  const ready = codexAdapter(JSON.stringify({ type: 'thread.started', thread_id: 'thread-1' }))[0];
+  assert.equal(ready?.kind, 'ready');
+  assert.equal(ready?.kind === 'ready' ? ready.sessionId : null, 'thread-1');
+  const text = codexAdapter(JSON.stringify({
+    type: 'item.completed',
+    item: { type: 'agent_message', text: 'Ready.' },
+  }))[0];
+  assert.equal(text?.kind, 'text');
+  assert.equal(text?.kind === 'text' ? text.text : '', 'Ready.');
+  assert.equal(codexAdapter(JSON.stringify({ type: 'turn.completed' }))[0]?.kind, 'turn-end');
+  const failed = codexAdapter(JSON.stringify({ type: 'turn.failed', error: { message: 'approval rejected' } }))[0];
+  assert.equal(failed?.kind === 'turn-end' ? failed.ok : true, false);
+});
+
 test('the plain adapter invents nothing', () => {
   assert.deepEqual(kinds(plainAdapter('whatever the command printed')), ['raw']);
   assert.deepEqual(plainAdapter('  \n'), []);

@@ -130,7 +130,8 @@ export class Session {
   readonly cwd: string;
   readonly transcript: Transcript;
   /** The id the agent's own store knows this conversation by. */
-  readonly conversationId: string;
+  /** The provider's conversation/thread id once the first turn reports it. */
+  #conversationId: string;
 
   #state: SessionState = 'idle';
   #bin: string;
@@ -157,7 +158,7 @@ export class Session {
     this.auth = opts.auth;
     this.model = opts.model;
     this.cwd = opts.cwd;
-    this.conversationId = randomUUID();
+    this.#conversationId = randomUUID();
     this.transcript = new Transcript(opts.transcriptSize ?? 2000);
     this.#bin = opts.bin;
     this.#mcpConfig = opts.mcpConfig;
@@ -186,6 +187,10 @@ export class Session {
 
   get queued(): number {
     return this.#queue.length;
+  }
+
+  get conversationId(): string {
+    return this.#conversationId;
   }
 
   get error(): string | null {
@@ -375,6 +380,11 @@ export class Session {
     for (const e of events) {
       switch (e.kind) {
         case 'ready':
+          // Codex allocates the thread id on the first turn. The UUID avise
+          // creates before launch is only a local placeholder; resuming with
+          // it causes `thread/resume: no rollout found`. Providers that report
+          // a real id replace the placeholder here before any follow-up.
+          if (e.sessionId !== null) this.#conversationId = e.sessionId;
           this.#setState('working');
           this.transcript.push(
             'notice',

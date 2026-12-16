@@ -181,6 +181,17 @@ avise watch     # the same, live, with a pet per agent
 avise doctor    # checks the install and says how to fix what is wrong
 ```
 
+`avise run` automatically starts a private local MCP bridge for the launched
+agent. You do not need to create `.mcp.json` or configure a server by hand.
+For a shared team ledger, run the same bridge in authenticated HTTP mode:
+
+```bash
+avise mcp --http --host 0.0.0.0 --port 7391 --token <team-token>
+```
+
+Team clients connect to `http://<host>:7391/mcp` with that bearer token. Put it
+behind TLS or a private network before exposing it beyond a trusted LAN.
+
 ## Running agents from avise
 
 Agents do not have to be started beside avise. They can be started *by* it:

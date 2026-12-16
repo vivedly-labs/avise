@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
-import { ensureDbDir, resolvePaths } from '@avise/server';
-import { readFileSync } from 'node:fs';
+import { ensureDbDir, resolvePaths, serveHttp, serveStdio } from '@avise/server';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
@@ -28,7 +28,6 @@ import {
 } from './agents/profiles.js';
 import { setups } from './setups.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
@@ -46,6 +45,7 @@ Usage:
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor                               check the install, and say how to fix it
+  avise mcp [--http] [--db <path>]           local or team MCP bridge
 
 Options:
   --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
@@ -174,6 +174,9 @@ try {
       auth: { type: 'string' },
       model: { type: 'string' },
       port: { type: 'string' },
+      host: { type: 'string' },
+      http: { type: 'boolean', default: false },
+      token: { type: 'string' },
       open: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -230,6 +233,22 @@ function emit(result: { text: string; code: number }): never {
 }
 
 switch (command) {
+  case 'mcp':
+    if (values.http === true) {
+      if (values.token === undefined) fail('mcp --http requires --token');
+      const port = values.port === undefined ? 7391 : Number(values.port);
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`invalid --port "${values.port}"`);
+      await serveHttp({
+        token: values.token,
+        port,
+        ...(values.host !== undefined ? { host: values.host } : {}),
+        ...(values.db !== undefined ? { dbPath: values.db } : {}),
+      });
+    } else {
+      await serveStdio(values.db);
+    }
+    break;
+
   case 'init': {
     const result = init({ ...dbOpt, strict: values.strict === true });
     process.stdout.write(`${renderInit(result, values.strict === true)}\n`);
@@ -441,12 +460,11 @@ switch (command) {
       );
     }
 
-    // The MCP config avise wrote, if it is there. Handing it to the child
-    // is what gives a launched agent the avise tools without the user
-    // having to configure anything -- and an agent without them is an
-    // agent this view can watch but not referee.
-    const mcpCandidate = join(paths.repoRoot, '.mcp.json');
-    const mcpConfig = existsSync(mcpCandidate) ? mcpCandidate : null;
+    // Generate a private, absolute config for this installation. It is
+    // deliberately kept under .avise rather than trusting a hand-edited
+    // project .mcp.json: the latter may point at an old package, a different
+    // machine, or a path mangled by a shell/editor encoding conversion.
+    const mcpConfig = ensureLocalMcpConfig(paths);
 
     try {
       await runWatch({
@@ -647,4 +665,23 @@ switch (command) {
 
   default:
     fail(`unknown command "${command}"`, 'Run `avise --help` for the available commands.');
+}
+
+function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {
+  ensureDbDir(paths.dbPath);
+  const configPath = join(paths.aviseDir, 'mcp.json');
+  const config = {
+    mcpServers: {
+      avise: {
+        // Invoke Node directly instead of an npm .cmd shim. MCP clients use
+        // CreateProcess-style spawning, where a .cmd file is not executable.
+        // The installed package's argv[1] is under npm's global directory;
+        // the ledger remains relative so non-ASCII repository paths are safe.
+        command: process.execPath,
+        args: [process.argv[1] ?? 'avise', 'mcp', '--db', '.avise/ledger.db'],
+      },
+    },
+  };
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return configPath;
 }
