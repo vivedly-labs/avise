@@ -510,6 +510,7 @@ switch (command) {
         ledger: watchLedger,
         cwd: paths.repoRoot,
         mcpConfig,
+        ...(paths.dbPath === ':memory:' ? {} : { projectRosterPath: `${paths.dbPath}.agents.json` }),
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
         ...(values['project-name'] !== undefined ? { projectName: values['project-name'] } : {}),
         ...(values['project-page'] === true ? { projectPage: true } : {}),

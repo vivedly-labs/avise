@@ -21,9 +21,9 @@
  * animating at the data rate would stutter.
  */
 
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { formatDuration } from '@avise/core';
 import type { Ledger, LedgerStatus, EventRow } from '@avise/ledger';
@@ -989,12 +989,28 @@ export function stillFrame(
   return frame(u, snap, baseState(now, { showPets: false, projectName }), 28, fleet);
 }
 
-function readSnapshot(ledger: Ledger): WatchSnapshot {
+function readSnapshot(ledger: Ledger, visibleAgentIds?: ReadonlySet<string>): WatchSnapshot {
   // Expire first: a view that shows a lapsed lease as held is lying, and the
   // expiry sweep is what the tools do on every call anyway.
   ledger.expireStaleLeases();
-  const status = ledger.status();
-  const events = ledger.events(0).slice(-40);
+  const raw = ledger.status();
+  const status = visibleAgentIds === undefined
+    ? raw
+    : {
+        ...raw,
+        agents: raw.agents.filter((agent) => visibleAgentIds.has(agent.id)),
+        openIntents: raw.openIntents.filter((intent) => visibleAgentIds.has(intent.agentId)),
+        heldScopes: raw.heldScopes.filter((scope) => visibleAgentIds.has(scope.agentId)),
+        expiringSoon: raw.expiringSoon.filter((scope) => visibleAgentIds.has(scope.agentId)),
+        openConflicts: raw.openConflicts.filter(
+          (conflict) =>
+            visibleAgentIds.has(conflict.incomingAgentId) && visibleAgentIds.has(conflict.holderAgentId),
+        ),
+      };
+  const events = ledger
+    .events(0)
+    .filter((event) => visibleAgentIds === undefined || event.actor === 'human' || visibleAgentIds.has(event.actor))
+    .slice(-40);
   const lastDoneAt = new Map<string, number>();
   for (const e of events) {
     if (e.type === 'intent.done') lastDoneAt.set(e.actor, e.at);
@@ -1019,6 +1035,8 @@ export interface RunWatchOptions {
   readonly projectName?: string;
   /** Open directly into the project brief flow. */
   readonly projectPage?: boolean;
+  /** Sidecar roster containing only agents belonging to this project. */
+  readonly projectRosterPath?: string;
   /** Launch an agent as soon as the view opens. This is `avise run`. */
   readonly launch?: {
     readonly recipeId?: string;
@@ -1043,6 +1061,23 @@ export interface RunWatchOptions {
   };
 }
 
+function loadProjectRoster(path: string | undefined): Set<string> | undefined {
+  if (path === undefined || !existsSync(path)) return path === undefined ? undefined : new Set<string>();
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!Array.isArray(raw)) return new Set<string>();
+    return new Set(raw.filter((id): id is string => typeof id === 'string' && id !== ''));
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveProjectRoster(path: string | undefined, ids: ReadonlySet<string>): void {
+  if (path === undefined) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify([...ids].sort(), null, 2)}\n`, 'utf8');
+}
+
 /**
  * Open the live view and block until the user quits.
  *
@@ -1056,6 +1091,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   const frameMs = opts.frameMs ?? 90;
   const pollMs = opts.pollMs ?? 400;
   const cwd = opts.cwd ?? process.cwd();
+  const projectAgentIds = loadProjectRoster(opts.projectRosterPath);
 
   const caps = stdoutCapabilities();
   let theme: Theme = resolveTheme(opts.theme ?? process.env['AVISE_THEME']);
@@ -1069,7 +1105,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   // terminal would make the feature unavailable precisely where it is most
   // useful. The non-interactive path below runs the agent and prints the
   // transcript instead of drawing frames.
-  let snap = readSnapshot(ledger);
+  let snap = readSnapshot(ledger, projectAgentIds);
   const { available, hint } = describeAvailable();
 
   let dirty = true;
@@ -1660,7 +1696,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     }
     try {
       ledger.resolveConflict(c.id, decision, 'human');
-      snap = readSnapshot(ledger);
+      snap = readSnapshot(ledger, projectAgentIds);
       const max = snap.status.openConflicts.length - 1;
       state = { ...state, selected: Math.min(state.selected, max) };
       flash(
@@ -2207,7 +2243,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       state = { ...state, showMission: true };
       dirty = true;
     } else if (k.name === 'char' && k.ch === 'r') {
-      snap = readSnapshot(ledger);
+      snap = readSnapshot(ledger, projectAgentIds);
       flash('Reread the ledger.', 'ok');
     } else if (k.name === 'char' && k.ch === 't') {
       const names = themeNames();
@@ -2256,8 +2292,18 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
 
   tick = setInterval(draw, frameMs);
   poll = setInterval(() => {
-    snap = readSnapshot(ledger);
     fleet.reconcile(ledger);
+    if (projectAgentIds !== undefined) {
+      let changed = false;
+      for (const session of fleet.sessions()) {
+        if (session.ledgerAgentId !== null && !projectAgentIds.has(session.ledgerAgentId)) {
+          projectAgentIds.add(session.ledgerAgentId);
+          changed = true;
+        }
+      }
+      if (changed) saveProjectRoster(opts.projectRosterPath, projectAgentIds);
+    }
+    snap = readSnapshot(ledger, projectAgentIds);
     if (state.selected >= snap.status.openConflicts.length) {
       state = { ...state, selected: snap.status.openConflicts.length - 1 };
     }
