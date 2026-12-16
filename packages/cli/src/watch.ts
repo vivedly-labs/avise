@@ -88,6 +88,7 @@ import {
   type FleetSnapshot,
   type FleetViewState,
   type LaunchField,
+  type LauncherProvider,
   type LauncherOption,
   type LauncherState,
   type SavedAgentsState,
@@ -1284,6 +1285,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   /** Which saved setup the list has selected; the last row is "new agent". */
   let savedCursor = 0;
   let launcherMode: 'agent' | 'project' = 'agent';
+  let launchProvider = 0;
 
   /**
    * What the launcher offers, with "a command of your own" last.
@@ -1293,24 +1295,22 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
    * prompt on stdin can be driven from this view, and an agent avise has no
    * recipe for is still an agent.
    */
-  const provider = available[0] ?? null;
+  const providerOptions: LauncherProvider[] = available.map((a) => ({
+    id: a.recipe.id,
+    label: a.recipe.label,
+    modelHints: a.recipe.modelHints,
+    canUseSubscription: a.recipe.subscriptionLogin !== null,
+  }));
+  const selectedProvider = (): (typeof available)[number] | null => available[launchProvider] ?? null;
   const launchOptions: LauncherOption[] = [
     ...BUILT_IN_AGENT_ROLES.map((role) => ({
       id: role.id,
       label: role.label,
       fidelity: role.description,
       custom: false,
-      canUseSubscription: provider !== null && provider.recipe.subscriptionLogin !== null,
-      modelHints: provider?.recipe.modelHints ?? ([] as readonly string[]),
+      canUseSubscription: true,
+      modelHints: [],
       roleId: role.id,
-    })),
-    ...available.map((a) => ({
-      id: `provider:${a.recipe.id}`,
-      label: `Custom · ${a.recipe.label}`,
-      fidelity: a.recipe.fidelity,
-      custom: false,
-      canUseSubscription: a.recipe.subscriptionLogin !== null,
-      modelHints: a.recipe.modelHints,
     })),
     {
       id: '',
@@ -1340,9 +1340,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     if (option.custom) {
       return 'avise does not know which variables override a custom command\'s login, so it changes nothing. Unset them yourself.';
     }
-    const recipe = option.roleId !== undefined
-      ? (provider?.recipe ?? null)
-      : recipeById(option.id.replace(/^provider:/, ''));
+    const recipe = selectedProvider()?.recipe ?? null;
     if (recipe === null) return null;
     if (launchAuth === 'subscription') {
       const login = recipe.subscriptionLogin;
@@ -1405,6 +1403,8 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
         ...state,
         launcher: {
           options: launchOptions,
+          providers: providerOptions,
+          providerSelected: launchProvider,
           selected: launchRecipe,
           field: launchField,
           trust: launchTrust,
@@ -1499,14 +1499,15 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     launchAuth = 'inherit';
     launchField = 'prompt';
     launcherMode = mode;
+    launchProvider = 0;
 
     if (from !== null) {
       if (from.command !== null) {
         launchRecipe = launchOptions.findIndex((o) => o.custom);
         commandEditor.set(from.command);
       } else {
-        const at = launchOptions.findIndex((o) => !o.custom && o.id === `provider:${from.recipeId}`);
-        if (at >= 0) launchRecipe = at;
+        const at = available.findIndex((a) => a.recipe.id === from.recipeId);
+        if (at >= 0) launchProvider = at;
         if (from.model !== null) modelEditor.set(from.model);
       }
       launchTrust = from.trust;
@@ -1527,6 +1528,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   };
 
   const startProject = (brief: string): string | null => {
+    const provider = selectedProvider();
     if (provider === null) return hint ?? 'Install Codex, Claude Code, or another supported agent CLI first.';
     const lower = brief.toLowerCase();
     const roles = projectRoles({
@@ -1737,7 +1739,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
         return;
       }
 
-      const fields = launchFields({ options: launchOptions, selected: launchRecipe });
+      const fields = launchFields({ options: launchOptions, selected: launchRecipe, providers: providerOptions });
       // A field can leave the cycle underneath the cursor -- switching to a
       // custom command retires `model` -- so the cursor is re-seated rather
       // than trusted.
@@ -1791,6 +1793,16 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           // not. Refusing to honour it silently is the one option that is
           // worse than both.
           if (chosenOption().custom && launchAuth === 'subscription') launchAuth = 'inherit';
+          syncOverlays();
+          dirty = true;
+          return;
+        }
+        if (launchField === 'provider') {
+          if (providerOptions.length > 0) {
+            launchProvider = (launchProvider + delta + providerOptions.length) % providerOptions.length;
+            modelEditor.clear();
+            launchAuth = 'inherit';
+          }
           syncOverlays();
           dirty = true;
           return;
@@ -1874,7 +1886,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
         const err = launch({
           ...(option.custom
             ? { command }
-            : { recipeId: option.roleId !== undefined ? provider?.recipe.id : option.id.replace(/^provider:/, '') }),
+            : { recipeId: selectedProvider()?.recipe.id }),
           ...(option.roleId !== undefined ? { roleId: option.roleId } : {}),
           prompt,
           trust: launchTrust,
@@ -1896,7 +1908,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           const failed = persistProfiles(
             rememberProfile(profiles, {
               name: saveName,
-              recipeId: option.custom ? null : (option.roleId === undefined ? option.id.replace(/^provider:/, '') : provider?.recipe.id ?? null),
+              recipeId: option.custom ? null : (selectedProvider()?.recipe.id ?? null),
               command: option.custom ? command : null,
               model: model === '' ? null : model,
               trust: launchTrust,

@@ -392,7 +392,14 @@ export function agentPaneHeader(u: Ui, card: AgentCard, state: FleetViewState): 
  * field, and an index would quietly land on the wrong one the moment it
  * does.
  */
-export type LaunchField = 'agent' | 'model' | 'command' | 'trust' | 'auth' | 'prompt' | 'save';
+export type LaunchField = 'agent' | 'provider' | 'model' | 'command' | 'trust' | 'auth' | 'prompt' | 'save';
+
+export interface LauncherProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly modelHints: readonly string[];
+  readonly canUseSubscription: boolean;
+}
 
 export interface LauncherOption {
   readonly id: string;
@@ -417,6 +424,8 @@ export interface LauncherOption {
 export interface LauncherState {
   readonly options: readonly LauncherOption[];
   readonly selected: number;
+  readonly providers?: readonly LauncherProvider[];
+  readonly providerSelected?: number;
   /** Which field has the keyboard. */
   readonly field: LaunchField;
   readonly trust: Trust;
@@ -451,10 +460,19 @@ export interface LauncherState {
 export function launchFields(state: {
   readonly options: readonly LauncherOption[];
   readonly selected: number;
+  readonly providers?: readonly LauncherProvider[];
 }): readonly LaunchField[] {
   const option = state.options[state.selected];
   const second: LaunchField = option?.custom === true ? 'command' : 'model';
-  return ['agent', second, 'trust', 'auth', 'prompt', 'save'];
+  return [
+    'agent',
+    ...(state.providers !== undefined && state.providers.length > 0 ? (['provider'] as const) : []),
+    second,
+    'trust',
+    'auth',
+    'prompt',
+    'save',
+  ];
 }
 
 /** A label-and-value row, with the label marked when the field has the keyboard. */
@@ -532,6 +550,8 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
   }
 
   const option = state.options[Math.max(0, Math.min(state.options.length - 1, state.selected))];
+  const providers = state.providers ?? [];
+  const providerSelected = Math.max(0, Math.min(providers.length - 1, state.providerSelected ?? 0));
   const fields = launchFields(state);
   const on = (f: LaunchField): boolean => state.field === f;
   const valueWidth = Math.max(12, u.width - 20);
@@ -560,6 +580,20 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
     ),
   );
   body.push(...under(u, option?.fidelity ?? ''));
+
+  if (providers.length > 0) {
+    body.push(
+      fieldRow(
+        u,
+        'provider',
+        on('provider'),
+        segments(u, providers.map((p) => p.label), providerSelected, () => u.theme.brand),
+      ),
+    );
+    body.push(...under(u, 'Choose which installed AI provider runs this role. Roles do not silently default to Claude.'));
+  } else {
+    body.push(...under(u, 'No supported provider was detected on PATH. Install Claude Code, Codex, or another supported provider.'));
+  }
 
   // ------------------------------------------------- model, or the command
   if (option?.custom === true) {
