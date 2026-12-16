@@ -608,6 +608,118 @@ case is filtered out and then missed when it counts.
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
 
+## 26. The first thing a stranger runs is `avise demo`, not the test suite
+
+The step that decides whether someone who finds avise keeps it is the first two
+minutes: a cold clone to a visible block. Before this, that path did not exist.
+The README showed the block as a fenced code sample — a *claim* — and the
+only way to make the product produce it was to install an agent, wire up MCP,
+restart the agent, and then contrive a collision between two of them. The
+quickstart's first runnable result was `npm test`: minutes of lint, build, four
+workspaces and the integration suite, none of which shows a block.
+
+**Decision.** `avise demo` is a first-class command and the first thing the
+README tells anyone to run. It spins up a ledger in a temp directory, registers
+two agents, has one claim `symbol:PaymentService=EXTEND`, has the other declare
+a `REPLACE` over it, prints the block, and removes the ledger on the way out.
+No repo, no config, no agent, no network, no model call.
+
+Three properties are load-bearing, and each rules out a cheaper version:
+
+- **It drives the real tools.** `declareIntent` and `claimScope`, over a real
+  SQLite ledger, through the same backend seam the MCP server uses. A demo that
+  printed a hand-written transcript would be a screenshot: it would keep
+  passing after the product stopped producing that output, which is the exact
+  failure a demo is supposed to make impossible.
+- **It needs nothing.** It must run outside a git repository and before `avise
+  init`, because that is where someone who has just cloned the repo is
+  standing. A demo with a prerequisite is not a demo.
+- **It asserts.** If the `REPLACE` ever comes back anything other than
+  `blocked`, the demo says so and exits non-zero rather than printing a
+  cheerful transcript of a product that no longer works.
+
+## 27. An agent's config is detected globally, and written locally — or not at all
+
+`init` promised to detect Claude Code, Codex and Cursor. It probed only for a
+repo-local `.claude/`, `.cursor/` or `.codex/`, and all three are normally
+installed for the whole machine. So the common case — Codex on your laptop,
+nothing in this repo — reported `Detected agents: none` and sent the user to
+wire MCP in by hand, which is the two minutes `init` exists to save.
+
+Detecting an agent and knowing where its config lives turn out to be different
+questions, and conflating them produced a worse bug than the one above. Claude
+Code and Cursor read a project-level config, so a global install is still wired
+up inside the repo and nothing outside it is touched. **Codex reads only
+`~/.codex/config.toml`.** `init` was writing `.codex/config.toml` into the
+repository: a file Codex never loads. That is the worst available outcome —
+worse than doing nothing — because avise then looks installed and is absent,
+and the user has no way to tell from the output.
+
+**Decision.** Each probe declares its `configBase`, `repo` or `home`, and
+detection reports which directory the evidence came from. An agent whose config
+lives in the home directory is never written silently: without `--global`,
+`init` reports it as skipped and prints the exact TOML block to paste. With
+`--global`, it merges into that file, backing it up first like any other.
+
+A consequence worth stating, because it determines whether `avise doctor` is
+worth running: an agent installed machine-wide and not wired into *this* repo is
+a **warning**, not an error. It is the documented default and often a choice. An
+exit code that is 1 on a healthy repository is an exit code nobody can script
+against.
+
+## 28. The quickstart is a test
+
+Every other test in the repo starts from a built workspace and reaches into the
+packages as modules. None of them did what the README tells a stranger to do,
+so the quickstart could break — a renamed flag, a moved binary, a changed
+default — with the whole suite green and the first five minutes of the product
+broken for everyone who arrives. The most load-bearing documentation here was
+the only documentation nothing verified.
+
+**Decision.** `npm run test:e2e` runs `scripts/e2e-cold-clone.mjs` on both
+platforms in CI, as a step named for itself so a broken quickstart is not buried
+inside a suite. It builds if the workspace is not built, creates a throwaway git
+repo with an agent marker and an MCP server already in it, runs the real `avise`
+binary as a child process, and asserts the whole `init` contract: merged,
+pre-existing server preserved, backed up, `AVISE.md` written, `.gitignore`
+updated, and a second run that changes nothing. Then it runs `avise demo` and
+asserts the block, spawns two real server processes against one ledger file and
+collides them over JSON-RPC, and finally checks that every `avise <command>` in
+a README code fence is a command the CLI actually has.
+
+Two choices inside it matter. **Nothing in the script imports from
+`packages/`**: an import would share a module registry with the thing under test
+and could agree with it about a mistake. And the MCP client is hand-rolled
+rather than the SDK's, for the same reason the relay process test hand-rolls
+one — an SDK on both ends can agree with itself about a protocol error.
+
+The README check is what makes the claim literal rather than aspirational: it
+was written, then verified by renaming `avise status` to `avise stats` in the
+README and watching the step fail with the command named.
+
+## 29. AVISE.md is as short as the contract allows
+
+`AVISE.md` is the entire behavioural contract with an agent, and it competes for
+attention with `CLAUDE.md`, the system prompt, the user's request and whatever
+else is in the window. It ran to around fifty lines across six sections for a
+contract whose load-bearing part is one sentence: call `declare_intent` before
+your first write. Long instruction files get skimmed and then ignored, so length
+is not a style question here — it is the probability the rule is followed.
+
+**Decision.** Trimmed to under forty lines, with the rule in the opening lines
+and a ceiling enforced by a test so it cannot creep back. What went: the
+`register_agent` bearer-token paragraph (a file read mostly by agents on stdio,
+which are handed the token by `register_agent`'s own reply anyway); `get_mission`
+as a separate step (every `declare_intent` reply carries the mission unprompted,
+which the file said two lines later); the second worked example; and the closing
+paragraph on narrowing scopes, which repeated the `blocked` branch above it.
+
+The general rule this follows: state up front only what an agent needs to make a
+correct *first* call. Everything else arrives at the moment it is actionable —
+the tool schemas carry the argument shapes, and `declare_intent`'s reply carries
+the verdict, the conflicts, the mission and the next step. Restating it here
+spends the attention budget before the instruction has landed.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is

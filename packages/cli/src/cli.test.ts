@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { AVISE_MD } from './avise-md.js';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
-import { detectAgents } from './detect.js';
-import { init, renderInit } from './init.js';
+import { demo } from './demo.js';
+import { configFileFor, detectAgents } from './detect.js';
+import { fileExists } from './fsutil.js';
+import { init, renderInit, resolveServerBin, serverEntry } from './init.js';
 
 function policy(over: Partial<Policy> = {}): Policy {
   return { ...DEFAULT_POLICY, overrides: {}, warnings: [], ...over };
@@ -67,7 +70,13 @@ test('init detects Claude Code and writes a merged MCP config', () => {
     // AVISE.md and the include line.
     const aviseMd = readFileSync(join(r.dir, 'AVISE.md'), 'utf8');
     assert.match(aviseMd, /declare_intent/);
-    assert.ok(aviseMd.split('\n').length < 60, 'AVISE.md stays short enough to be read');
+    // The ceiling is the point of the file, not a detail of it: a long
+    // instruction file gets skimmed and then ignored, so this must fail if it
+    // creeps back. Tightened when AVISE.md was trimmed.
+    assert.ok(
+      aviseMd.split('\n').length <= 40,
+      `AVISE.md stays short enough to be read (${aviseMd.split('\n').length} lines)`,
+    );
     assert.match(readFileSync(join(r.dir, 'CLAUDE.md'), 'utf8'), /AVISE\.md/);
     assert.match(readFileSync(join(r.dir, '.gitignore'), 'utf8'), /^\.avise\/$/m);
 
@@ -217,25 +226,176 @@ test('detectAgents finds Cursor and Codex by their own markers', () => {
     assert.deepEqual(found.map((a) => a.id).sort(), ['codex', 'cursor']);
     assert.equal(found.find((a) => a.id === 'cursor')!.configPath, '.cursor/mcp.json');
     assert.equal(found.find((a) => a.id === 'codex')!.configFormat, 'toml');
+
+    // Where each agent's config lives is part of detection, not a detail of
+    // writing it: Cursor reads a project config, Codex does not.
+    assert.equal(found.find((a) => a.id === 'cursor')!.configBase, 'repo');
+    assert.equal(found.find((a) => a.id === 'codex')!.configBase, 'home');
   } finally {
     r.dispose();
   }
 });
 
-test('init writes a TOML block for Codex without rewriting the rest of the file', () => {
-  const r = repo({ agents: ['.codex/'] });
+test('a globally installed agent is detected with nothing in the repo', () => {
+  // The common case, and the one the repo-only probes used to miss: Codex and
+  // Cursor installed for the whole machine, this repo untouched.
+  const r = repo();
+  const home = repo();
   try {
-    writeFileSync(join(r.dir, '.codex', 'config.toml'), 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n', 'utf8');
-    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
-    const toml = readFileSync(join(r.dir, '.codex', 'config.toml'), 'utf8');
+    mkdirSync(join(home.dir, '.codex'), { recursive: true });
+    mkdirSync(join(home.dir, '.cursor'), { recursive: true });
+
+    const found = detectAgents(r.dir, home.dir);
+    assert.deepEqual(found.map((a) => a.id).sort(), ['codex', 'cursor']);
+    for (const agent of found) {
+      assert.ok(
+        agent.evidence.some((e) => e.startsWith('~/')),
+        `${agent.id} says it was found in the home directory: ${agent.evidence.join(', ')}`,
+      );
+    }
+
+    // And the paths they resolve to differ accordingly.
+    assert.equal(
+      configFileFor(found.find((a) => a.id === 'cursor')!, r.dir, home.dir),
+      join(r.dir, '.cursor', 'mcp.json'),
+    );
+    assert.equal(
+      configFileFor(found.find((a) => a.id === 'codex')!, r.dir, home.dir),
+      join(home.dir, '.codex', 'config.toml'),
+    );
+  } finally {
+    r.dispose();
+    home.dispose();
+  }
+});
+
+test('init leaves Codex\'s global config alone, and says how to wire it up', () => {
+  // Codex reads only ~/.codex/config.toml. Writing a .codex/config.toml into
+  // the repo would be worse than doing nothing: Codex never loads it, so avise
+  // would look installed and be absent. Without --global, init says so.
+  const r = repo({ agents: ['.codex/'] });
+  const home = repo();
+  try {
+    const configPath = join(home.dir, '.codex', 'config.toml');
+    mkdirSync(join(home.dir, '.codex'), { recursive: true });
+    writeFileSync(configPath, 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n', 'utf8');
+
+    const result = init({ cwd: r.dir, home: home.dir });
+    assert.equal(
+      readFileSync(configPath, 'utf8').includes('avise'),
+      false,
+      'the home config is untouched without --global',
+    );
+    const skipped = result.changes.find((c) => c.path === configPath);
+    assert.equal(skipped?.kind, 'skipped');
+    assert.match(skipped!.detail, /outside the repo/);
+
+    // And the user is handed the exact block, so they are never stuck.
+    const warning = result.warnings.find((w) => /Codex/.test(w.what));
+    assert.ok(warning, 'a warning names Codex');
+    assert.match(warning!.fix, /\[mcp_servers\.avise\]/);
+    assert.match(renderInit(result, false), /avise init --global/);
+  } finally {
+    r.dispose();
+    home.dispose();
+  }
+});
+
+test('init --global merges into Codex\'s config without rewriting the rest', () => {
+  const r = repo({ agents: ['.codex/'] });
+  const home = repo();
+  try {
+    const configPath = join(home.dir, '.codex', 'config.toml');
+    mkdirSync(join(home.dir, '.codex'), { recursive: true });
+    writeFileSync(configPath, 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n', 'utf8');
+
+    init({ cwd: r.dir, home: home.dir, global: true });
+    const toml = readFileSync(configPath, 'utf8');
     assert.match(toml, /model = "o3"/, 'existing settings survive');
     assert.match(toml, /\[mcp_servers\.other\]/, 'existing servers survive');
     assert.match(toml, /\[mcp_servers\.avise\]/);
 
-    const second = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const second = init({ cwd: r.dir, home: home.dir, global: true });
     assert.ok(
-      second.changes.filter((c) => c.path.endsWith('config.toml')).every((c) => c.kind === 'unchanged'),
+      second.changes
+        .filter((c) => c.path.endsWith('config.toml'))
+        .every((c) => c.kind === 'unchanged'),
+      'a second --global run changes nothing',
     );
+  } finally {
+    r.dispose();
+    home.dispose();
+  }
+});
+
+test('init sets the mission in one command, and is idempotent about it', () => {
+  // The mission used to be a second command, and `doctor` warned until it was
+  // run. On the two-minute path that is one step too many.
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    const first = init({
+      cwd: r.dir,
+      home: r.dir,
+      mission: 'Cut payment failure rate below 1% this quarter.',
+      constraints: ['must stay backward compatible with the v1 API'],
+      nonGoals: ['changing the auth system this sprint'],
+    });
+    assert.ok(
+      first.changes.some((c) => /mission set/.test(c.detail)),
+      'init reports that it set the mission',
+    );
+
+    const ledger = ledgerIn(r.dir);
+    try {
+      const mission = ledger.getMission();
+      assert.equal(mission?.goal, 'Cut payment failure rate below 1% this quarter.');
+      assert.deepEqual(mission?.nonGoals, ['changing the auth system this sprint']);
+    } finally {
+      ledger.close();
+    }
+
+    const second = init({
+      cwd: r.dir,
+      home: r.dir,
+      mission: 'Cut payment failure rate below 1% this quarter.',
+      constraints: ['must stay backward compatible with the v1 API'],
+      nonGoals: ['changing the auth system this sprint'],
+    });
+    assert.equal(second.noop, true, 'the same mission twice is not a change');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('the MCP entry names a server that exists, or says the build is missing', () => {
+  // The expensive failure: a config that looks right and names a server which
+  // cannot start. Whichever branch this workspace is in, it must be coherent.
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    const result = init({ cwd: r.dir, home: r.dir });
+    const entry = serverEntry(join(r.dir, '.avise', 'ledger.db'));
+
+    if (resolveServerBin() !== null) {
+      assert.equal(entry.command, 'node');
+      assert.ok(
+        fileExists(entry.args[0]!),
+        `the config points at a file that exists: ${entry.args[0]}`,
+      );
+      assert.equal(result.warnings.length, 0, 'nothing to warn about when it is built');
+    } else {
+      // npx resolves a *package*; `avise-server` is the bin name, and the
+      // package is @avise/server. Getting this wrong sends users to something
+      // that is not ours.
+      assert.equal(entry.command, 'npx');
+      assert.ok(
+        entry.args.includes('--package=@avise/server'),
+        `the fallback names the published package: ${entry.args.join(' ')}`,
+      );
+      assert.ok(
+        result.warnings.some((w) => /not built/.test(w.what) && /npm run build/.test(w.fix)),
+        'a missing build is said out loud, with the fix',
+      );
+    }
   } finally {
     r.dispose();
   }
@@ -518,7 +678,7 @@ test('doctor is clean after init, and flags a missing mission as a warning only'
     assert.equal(out.code, 0, 'a missing mission must never be an error');
     assert.match(out.text, /warn {2}no mission is set/);
     assert.match(out.text, /fix: avise mission set/);
-    assert.match(out.text, /ok {4}Claude Code: configured in \.mcp\.json/);
+    assert.match(out.text, /ok {4}Claude Code: configured in .*\.mcp\.json/);
     assert.match(out.text, /ok {4}AVISE\.md present/);
     assert.match(out.text, /advisory mode/);
     assert.doesNotMatch(out.text, /ERROR/);
@@ -680,4 +840,82 @@ test('--help and a bare invocation are unchanged by the version fix', () => {
   const bare = runCli([]);
   assert.equal(bare.status, 2);
   assert.match(bare.stdout, /Usage:/);
+});
+
+// --------------------------------------------------------------------- demo
+
+test('demo prints a real block, with no repo and no setup', async () => {
+  // The first thing a stranger runs. It must work from a directory that is not
+  // a git repository, before `avise init`, with no config and no agent.
+  const bare = mkdtempSync(join(tmpdir(), 'avise-demo-cwd-'));
+  const cwd = process.cwd();
+  try {
+    process.chdir(bare);
+    const out = await demo();
+
+    assert.equal(out.code, 0);
+    assert.match(out.text, /BLOCKED {2}symbol:PaymentService/, 'the block is printed');
+    assert.match(out.text, /agent_a holds: {2}EXTEND/, 'the holder is named');
+    assert.match(out.text, /Rule: +mutation-vs-destructive/, 'the rule is named');
+    assert.match(
+      out.text,
+      /"add retry wrapper to payment failures"/,
+      "the holder's own words are quoted",
+    );
+    assert.match(out.text, /No model was called/, 'it says why the verdict was free');
+    assert.doesNotMatch(out.text, /FAILED/);
+  } finally {
+    process.chdir(cwd);
+    rmSync(bare, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('demo leaves nothing behind, and --keep says where it left it', async () => {
+  const plain = await demo();
+  const dbPath = /A throwaway ledger: (.+)/.exec(plain.text)?.[1]?.trim();
+  assert.ok(dbPath, 'the demo names its ledger');
+  assert.equal(fileExists(dbPath), false, 'the temp ledger is removed on the way out');
+
+  const kept = await demo({ keep: true });
+  const keptPath = /Ledger kept: (.+)/.exec(kept.text)?.[1]?.trim();
+  assert.ok(keptPath, '--keep says where the ledger is');
+  assert.equal(fileExists(keptPath), true, '--keep really keeps it');
+  assert.match(kept.text, /avise status --db/, 'and says what to do with it');
+  rmSync(dirname(keptPath), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+test('demo drives the real tools, so it cannot drift from the product', async () => {
+  // The demo's value is that it fails when the referee changes. Asserting on
+  // the rule name the matrix publishes is what ties the two together; a demo
+  // with its own printing would be a screenshot that kept passing.
+  const out = await demo();
+  assert.match(out.text, /mutation-vs-destructive/);
+  assert.match(out.text, /query_scope\("symbol:PaymentService"\)/, 'it offers the real next call');
+  assert.match(out.text, /Do NOT write/, 'and the instruction an agent must obey');
+});
+
+// ----------------------------------------------------------------- AVISE.md
+
+test('AVISE.md leads with declare-before-write and keeps the scope grammar', () => {
+  const lines = AVISE_MD.split('\n');
+  assert.match(
+    lines.slice(0, 6).join(' '),
+    /declare_intent/,
+    'the one rule that matters is in the opening lines',
+  );
+
+  // What an agent needs in order to make a correct first call must survive any
+  // future trim.
+  for (const required of [
+    'register_agent',
+    'declare_intent',
+    'claim_scope',
+    'announce_done',
+    'blocked',
+    'kind:key=OPERATION',
+    'EXTEND',
+    'narrowest scope',
+  ]) {
+    assert.ok(AVISE_MD.includes(required), `AVISE.md still says "${required}"`);
+  }
 });

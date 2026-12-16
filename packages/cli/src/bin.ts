@@ -4,6 +4,7 @@ import { ensureDbDir, resolvePaths } from '@avise/server';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { demo } from './demo.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
@@ -27,7 +28,9 @@ import { join } from 'node:path';
 const USAGE = `avise — coordination for parallel AI coding agents
 
 Usage:
-  avise init [--strict] [--db <path>]        detect agents, wire up MCP, write AVISE.md
+  avise demo [--keep]                        two agents collide; print the block
+  avise init [--strict] [--global] [--db <path>]
+                                             detect agents, wire up MCP, write AVISE.md
   avise status                               agents, held scopes, open conflicts
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
@@ -65,6 +68,10 @@ Options:
                                 profile otherwise wins silently, and is billed.
   --model <m>   the model to pass the agent, if it takes one.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
+  --global      let "init" also configure an agent whose only MCP config lives
+                outside the repo, in your home directory. Off by default.
+  --mission <g> set the mission during "init", instead of as a second command.
+                Takes --constraint and --non-goal, as "mission set" does.
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
   --token <tok> the relay's join token, printed by the relay on startup.
@@ -151,6 +158,9 @@ try {
     options: {
       db: { type: 'string' },
       strict: { type: 'boolean', default: false },
+      global: { type: 'boolean', default: false },
+      mission: { type: 'string' },
+      keep: { type: 'boolean', default: false },
       agent: { type: 'string' },
       file: { type: 'string' },
       allow: { type: 'boolean', default: false },
@@ -225,8 +235,21 @@ function emit(result: { text: string; code: number }): never {
 }
 
 switch (command) {
+  // Deliberately first, and deliberately dependent on nothing: no repo, no
+  // config, no ledger, no prior command. This is what a stranger runs.
+  case 'demo':
+    emit(await demo({ keep: values.keep === true }));
+    break;
+
   case 'init': {
-    const result = init({ ...dbOpt, strict: values.strict === true });
+    const result = init({
+      ...dbOpt,
+      strict: values.strict === true,
+      global: values.global === true,
+      ...(values.mission !== undefined ? { mission: values.mission } : {}),
+      constraints: values.constraint ?? [],
+      nonGoals: values['non-goal'] ?? [],
+    });
     process.stdout.write(`${renderInit(result, values.strict === true)}\n`);
     process.exit(0);
     break;

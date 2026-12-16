@@ -82,7 +82,13 @@ git clone https://github.com/vivedly-labs/avise
 cd avise
 npm install        # npm 12 blocks install scripts by default; see README
 npm test           # purity check, build, unit tests, integration test
+npm run test:e2e   # the cold-clone path: install, build, init, collide, block
 ```
+
+`npm test` and `npm run test:e2e` are both required in CI, on Linux and
+Windows. The second one walks the path a new user walks, so it is the check that
+fails when the quickstart in the README drifts from the CLI — including when a
+command shown in a README code fence stops existing.
 
 Branch from `main`, and open a pull request that says `Fixes #<issue>`.
 

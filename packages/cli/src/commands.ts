@@ -2,7 +2,7 @@ import { formatDuration, parseScope } from '@avise/core';
 import type { Ledger } from '@avise/ledger';
 import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
-import { detectAgents } from './detect.js';
+import { configFileFor, detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
 import type { RelayDiagnosis } from './relay-doctor.js';
 import { plainUi, type Ui } from './ui/index.js';
@@ -484,36 +484,55 @@ export function doctor(
     found.push({
       level: 'warn',
       what: 'no coding agent detected in this repo',
-      fix: 'avise looks for .claude/, CLAUDE.md, .cursor/, .codex/, AGENTS.md or ~/.claude.json. Add the MCP server by hand if your agent is elsewhere.',
+      fix: 'avise looks for .claude/, CLAUDE.md, .cursor/, .codex/, AGENTS.md, ~/.claude.json, ~/.cursor/ or ~/.codex/. Add the MCP server by hand if your agent is elsewhere.',
     });
   }
   for (const agent of detected) {
-    const configPath = join(paths.repoRoot, agent.configPath);
+    const configPath = configFileFor(agent, paths.repoRoot, opts.home);
+    // An agent reading only a global config is configured outside the repo, so
+    // `avise init` alone never wrote it, and the fix has to say `--global`.
+    //
+    // It is also a warning rather than an error, which is the whole reason the
+    // distinction is carried this far. `init` leaving a home-directory config
+    // alone is the documented default, not a fault: an agent installed
+    // machine-wide and not wired into *this* repo is a thing the user may well
+    // have chosen. Reporting it as an error would make `doctor` exit non-zero
+    // on a correct install — and an exit code that is 1 on a healthy repo is
+    // an exit code nobody can script against.
+    const unconfigured = agent.configBase === 'home' ? 'warn' : 'error';
+    const initFix =
+      agent.configBase === 'home'
+        ? 'Run `avise init --global`: this config is outside the repo, so init leaves it alone unless asked.'
+        : 'Run `avise init` to write it.';
+    const mergeFix =
+      agent.configBase === 'home'
+        ? 'Run `avise init --global` to merge the entry in. Your existing servers are preserved and the file is backed up first.'
+        : 'Run `avise init` to merge the entry in. Your existing servers are preserved and the file is backed up first.';
     const text = readText(configPath);
     if (text === null) {
       found.push({
-        level: 'error',
-        what: `${agent.label} is installed but ${agent.configPath} is missing, so it cannot see avise`,
-        fix: 'Run `avise init` to write it.',
+        level: unconfigured,
+        what: `${agent.label} is installed but ${configPath} is missing, so it cannot see avise`,
+        fix: initFix,
       });
       continue;
     }
     if (!/\bavise\b/.test(text)) {
       found.push({
-        level: 'error',
-        what: `${agent.configPath} has no avise entry, so ${agent.label} will not call it`,
-        fix: 'Run `avise init` to merge the entry in. Your existing servers are preserved and the file is backed up first.',
+        level: unconfigured,
+        what: `${configPath} has no avise entry, so ${agent.label} will not call it`,
+        fix: mergeFix,
       });
       continue;
     }
     if (checkLedgerPath && !configuredLedgerMatches(text, agent.configFormat, paths.dbPath)) {
       found.push({
         level: 'warn',
-        what: `${agent.configPath} points at a different ledger than this one (${paths.dbPath})`,
+        what: `${configPath} points at a different ledger than this one (${paths.dbPath})`,
         fix: 'Two agents on two ledgers cannot see each other. Re-run `avise init --db <shared path>` in each worktree, pointing both at one file.',
       });
     } else {
-      found.push({ level: 'ok', what: `${agent.label}: configured in ${agent.configPath}` });
+      found.push({ level: 'ok', what: `${agent.label}: configured in ${configPath}` });
     }
   }
 

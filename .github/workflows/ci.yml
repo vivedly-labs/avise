@@ -44,6 +44,10 @@ jobs:
       - name: core purity, build, unit tests, integration test
         run: npm test
 
+      # Walk the real quickstart from a cold checkout on both supported OSes.
+      - name: cold-clone end-to-end check
+        run: npm run test:e2e
+
   # Everything machine-checkable about a publish, run on every pull request
   # rather than only at release time. npm versions are immutable, so the first
   # chance to catch a bad manifest is the only one that is free.
