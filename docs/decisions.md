@@ -296,7 +296,7 @@ sibling of `local.ts` and does not have to be in this repository.
 | the deterministic referee | orchestration and planning |
 | the `LedgerBackend` interface | hosted multi-tenant backend |
 | the local SQLite implementation | auth, billing, dashboard, retention |
-| the 8 tools, 7 scope kinds, 6 operations | everything above the API |
+| the 8 tools, 9 scope kinds, 6 operations | everything above the API |
 
 **The risk is not licensing, it is decision 1.** A commercial layer will want to
 generate, decompose and assign work, because that is where the money appears to
@@ -608,10 +608,116 @@ case is filtered out and then missed when it counts.
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
 
+## 26. (reserved)
+
+Taken by the benchmark-protocol decision in the open pull request that adds
+`bench/`. Numbered around rather than duplicated, so the two can land in
+either order.
+
+## 27. A declaration can carry a shape, and the check that guesses only warns
+
+A scope says where an agent is about to write. Nothing said what shape it was
+introducing there, and the collision that hole hides is the expensive one:
+agent_a adds `PaymentConfig.retryCount` as a `number`, agent_b adds the same
+field as a `string`, in two different files. No scope overlaps. Two `clear`
+verdicts, two passing test suites, and one field with two types, found at
+integration — which is the failure avise exists to prevent, arriving by the one
+route the referee could not see.
+
+**Decision.** Two new scope kinds, `contract` and `error`, and a right-hand
+side that may carry a shape instead of an operation, on `contract`, `error` and
+`config`. `kind:identifier=SHAPE`, where SHAPE is one of five fixed forms:
+`number`, `string`, `bool`, `enum(a,b,c)`, `code(nnn)`. Nine scope kinds now,
+six operations still, and five shapes — all three counts are closed, and
+adding to any of them is another design change.
+
+The grammar stays unambiguous by a rule rather than a guess: **the right-hand
+side is an operation if it is one of the six, and a shape otherwise.** A test
+asserts that no shape form or alias is spelled like an operation, so a future
+shape called `RENAME` fails CI instead of quietly making every declaration
+ambiguous.
+
+Four checks, all by table lookup in `packages/core`, with no model call
+anywhere — decision 1 is a hard boundary, and determinism is what makes the
+referee fast, free, auditable and benchmarkable. "Are these two types the same
+thing?" is exactly the question an LLM would answer plausibly and
+irreproducibly.
+
+| check | verdict |
+|---|---|
+| same identifier, different shapes | `block` |
+| same identifier, incompatible types | `block` |
+| same enum, different member sets | `block` |
+| different identifiers that normalize close together | `warn` |
+
+**Two normalizations, and keeping them apart is the safety argument.**
+Identity — what decides whether two agents named the same thing — folds case
+and separators and nothing else. Similarity — what decides whether two names
+look confusable — tokenizes, singularizes and expands a short abbreviation
+table. Only identity can lead to a block. If one normalization served both,
+`userId` and `userIds` would be the same name, and an agent adding a collection
+beside a field would be refused on the strength of a plural rule. The
+conservative half guards the severe verdict; the aggressive half can only
+advise.
+
+**Near-miss is capped at `warn`, in the type system rather than by
+convention.** `NEAR_MISS_VERDICT` is typed as the literal `'warn'`, so a
+near-miss rule that tried to block would not compile, and a property test over
+two thousand generated identifier pairs asserts that no input produces a block
+from that path — plus its converse, that a block always means the two
+declarations named the same thing.
+
+This is the sharpest instance of the project's standing bias, so it is worth
+writing down plainly. `userId` and `userIds` legitimately coexist. So do
+`maxRetries` and `minRetries`, `sourceAccount` and `targetAccount`,
+`requestId` and `responseId`. Under-blocking is recoverable: the merge
+conflict happens and a human fixes it, which is the world without avise.
+Over-blocking is not recoverable, because a referee that refuses a correct
+write is uninstalled inside a week, and then nothing is caught at all. One
+false block also costs every true one its credibility.
+
+Three things exist only to hold that line down, and each is a fixed table:
+
+- **Same parent only.** `PaymentConfig.retryCount` is compared with the other
+  children of `PaymentConfig`, never with every identifier in the ledger.
+- **An opposition table.** `max`/`min`, `source`/`target`, `req`/`res`,
+  `enable`/`disable` and twenty-odd more. Two identifiers differing exactly at
+  a documented opposition are not a near miss however short the edit distance.
+  Without it every bounded pair in a codebase warns, and an agent that learns
+  to ignore warnings ignores the true ones too. A test asserts every entry
+  survives normalization — `res` had to be exempted from singularization,
+  because `re` would have landed one character from `req` and cancelled the
+  entry that was supposed to protect it.
+- **No whole-token difference.** A token carries meaning, so `retryCount` and
+  `retryLimit` are two fields rather than two spellings of one, and
+  `maxRetryCount` is not a misspelling of `retryCount`. Only an
+  identical normalized form, or a single character inside a single token,
+  counts.
+
+Both thresholds are named constants at 1, documented rather than buried in a
+condition: a result quoted against a threshold that moved silently is not a
+result.
+
+The corpus discipline follows from the same reasoning. There are two corpora —
+pairs that must warn, and pairs that must stay silent — and a test asserts the
+*silent* one is the larger. The corpus that protects against false positives is
+the one protecting the tool from being uninstalled, so it gets the larger share
+of the effort, and that is checked rather than hoped for.
+
+**What this does not do yet.** The grammar and all four checks are in `core`;
+nothing carries a declaration across the MCP boundary. `declare_intent` parses
+with `parseScopes`, the ledger's scope tables have a non-null `operation`, and
+there is no `activeContracts` on the backend seam or on the relay's RPC
+surface. A shape check is only worth anything *between* agents, so this is a
+real gap rather than a detail, and it is tracked rather than implied.
+`parseDeclarations` is the entry point it will be wired through, and a contract
+sent to the scope parser today comes back with a hint saying so instead of
+"unknown operation".
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is
 correct for now and the signature it satisfies is already injectable.
 CooperBench integration. Agent-to-agent negotiation. Any LLM call anywhere.
-More than seven scope kinds or six operations. More than the eight MCP tools.
+More than nine scope kinds or six operations. More than the eight MCP tools.
 And, per decision 1, plan or task generation of any kind.

@@ -1,7 +1,10 @@
+import { ContractParseError, looksLikeContract, parseContract } from './contract.js';
+import { ShapeParseError } from './shape.js';
 import {
   OPERATIONS,
   SCOPE_KINDS,
   type ContainmentResolver,
+  type ContractDeclaration,
   type Operation,
   type Scope,
   type ScopeKind,
@@ -95,6 +98,17 @@ export function parseScope(raw: string): Scope {
 
   const op = opRaw.toUpperCase();
   if (!OPERATION_SET.has(op)) {
+    // A shape where an operation belongs is the one wrong answer worth its own
+    // hint: the agent wrote a contract declaration and sent it somewhere that
+    // takes scopes.
+    if (looksLikeContract(trimmed)) {
+      throw new ScopeParseError(
+        trimmed,
+        `"${opRaw}" is a shape, not an operation`,
+        'That is a contract declaration rather than a scope. Declare it as a contract, ' +
+          `or say what you are doing to the target instead: one of ${OPERATIONS_LIST}`,
+      );
+    }
     throw new ScopeParseError(
       trimmed,
       `unknown operation "${opRaw}"`,
@@ -195,4 +209,79 @@ export function overlaps(
   if (a.normKey === b.normKey) return true;
   if (a.kind !== b.kind) return false;
   return resolver(a, b) || resolver(b, a);
+}
+
+// --------------------------------------------------------------- declarations
+
+/**
+ * A declaration is one of two things, and which one is decided by a rule
+ * rather than a guess: the right-hand side is an **operation** if it is one of
+ * the six, and a **shape** otherwise.
+ *
+ *   file:src/pay.ts=MODIFY                       a scope
+ *   contract:PaymentConfig.retryCount=number     a contract declaration
+ *
+ * That rule is total and cannot become ambiguous: no shape form is spelled
+ * like an operation, and adding either is a design change that has to keep it
+ * that way — the exhaustiveness test next door fails if it does not.
+ */
+export type Declaration =
+  | { readonly type: 'scope'; readonly scope: Scope }
+  | { readonly type: 'contract'; readonly contract: ContractDeclaration };
+
+/** Parses either form. Throws whichever parse error fits, each with a hint. */
+export function parseDeclaration(raw: string): Declaration {
+  if (looksLikeContract(raw)) {
+    return Object.freeze({ type: 'contract' as const, contract: parseContract(raw) });
+  }
+  return Object.freeze({ type: 'scope' as const, scope: parseScope(raw) });
+}
+
+export interface ParseDeclarationsResult {
+  readonly scopes: readonly Scope[];
+  readonly contracts: readonly ContractDeclaration[];
+  readonly invalid: ReadonlyArray<{ raw: string; error: string; hint: string }>;
+}
+
+/**
+ * Parses a mixed list, partitioning rather than failing — the same contract as
+ * `parseScopes`: callers persist what parsed and hand `invalid` straight back
+ * to the agent so it can repair its own declaration without another round
+ * trip.
+ */
+export function parseDeclarations(raws: readonly string[]): ParseDeclarationsResult {
+  const scopes: Scope[] = [];
+  const contracts: ContractDeclaration[] = [];
+  const invalid: Array<{ raw: string; error: string; hint: string }> = [];
+  const seenScopes = new Set<string>();
+  const seenContracts = new Set<string>();
+
+  for (const raw of raws ?? []) {
+    try {
+      const declared = parseDeclaration(raw);
+      if (declared.type === 'scope') {
+        const dedupe = `${declared.scope.normKey}=${declared.scope.operation}`;
+        if (seenScopes.has(dedupe)) continue;
+        seenScopes.add(dedupe);
+        scopes.push(declared.scope);
+      } else {
+        const dedupe = `${declared.contract.contractKey}=${declared.contract.shape.rendered}`;
+        if (seenContracts.has(dedupe)) continue;
+        seenContracts.add(dedupe);
+        contracts.push(declared.contract);
+      }
+    } catch (err) {
+      if (
+        err instanceof ScopeParseError ||
+        err instanceof ContractParseError ||
+        err instanceof ShapeParseError
+      ) {
+        invalid.push({ raw: err.raw, error: err.message, hint: err.hint });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return { scopes, contracts, invalid };
 }

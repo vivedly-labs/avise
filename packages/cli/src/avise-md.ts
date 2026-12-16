@@ -7,16 +7,13 @@
 export const AVISE_MD = `# avise — coordination for parallel agents
 
 Other agents may be editing this repo right now. Declare what you are about to
-change **before** you change it, so colliding plans are stopped pre-write
-instead of being discovered at merge time.
+change **before** you change it, so colliding plans stop pre-write, not at merge.
 
 ## Every session
 
-1. \`register_agent\` once, at the start. Keep the \`agent_id\` it returns, and the
-   \`token\` alongside it if you are talking to a server over HTTP.
-2. \`get_mission\` or read the mission in any \`declare_intent\` reply. It says why
-   this work exists and what is explicitly **not** in scope. Read it before you
-   form a plan — the non-goals will sometimes stop you planning the wrong thing.
+1. \`register_agent\` once. Keep the \`agent_id\` and \`token\` it returns.
+2. Read the mission every \`declare_intent\` reply carries: its non-goals will
+   sometimes stop you planning the wrong thing.
 3. \`declare_intent\` before your first Write or Edit. It returns a verdict:
    - \`clear\` — claim it and go.
    - \`warn\` — someone overlaps; read the conflicts, then proceed with care.
@@ -28,7 +25,7 @@ instead of being discovered at merge time.
 
 A scope is \`kind:key=OPERATION\`.
 
-- kind: \`file\` \`symbol\` \`interface\` \`route\` \`schema\` \`config\` \`dep\`
+- kind: \`file\` \`symbol\` \`interface\` \`route\` \`schema\` \`config\` \`dep\` \`contract\` \`error\`
 - OPERATION: \`READ\` \`MODIFY\` \`EXTEND\` \`REPLACE\` \`DELETE\` \`RENAME\`
 
 \`\`\`
@@ -36,16 +33,35 @@ declare_intent({
   summary: "add retry wrapper to payment failures",
   scopes: ["symbol:PaymentService=EXTEND", "file:src/payments/index.ts=MODIFY"]
 })
+\`\`\`
+
+## Declaring a shape
+
+When you are *introducing* a name rather than editing one, say what shape it
+has. \`contract\`, \`error\` and \`config\` take \`kind:identifier=SHAPE\` in place of
+an operation — \`number\` \`string\` \`bool\` \`enum(a,b,c)\` \`code(nnn)\`.
+
+\`\`\`
+declare_intent({
+  summary: "make payment retries configurable",
+  scopes: ["contract:PaymentConfig.retryCount=number", "config:FEATURE_RETRY=bool"]
+})
 
 declare_intent({
-  summary: "drop the legacy checkout route and its handler",
-  scopes: ["route:POST /v1/checkout=DELETE", "file:src/routes/checkout.ts=DELETE"]
+  summary: "add settlement states and the timeout error",
+  scopes: ["contract:PaymentStatus=enum(pending,settled,failed)",
+           "error:PAYMENT_TIMEOUT=code(504)"]
 })
 \`\`\`
 
-Pick the narrowest scope that covers your change: a narrow scope collides with
-fewer agents. If \`declare_intent\` blocks you, \`query_scope\` shows the other
-agent's full plan — narrow your scope or wait for their lease to expire.
+That is how you learn another agent is adding your field as a \`string\`, or your
+enum without its \`failed\` member, before either of you writes it — you are in
+different files, so nothing else would collide. A close-but-different name only
+ever warns: two similar names are often two real things.
+
+Pick the narrowest scope that covers your change. If \`declare_intent\` blocks
+you, \`query_scope\` shows the other agent's plan — narrow it, adopt their
+shape, or wait for their lease to expire.
 `;
 
 /** The include line appended to CLAUDE.md / AGENTS.md if either exists. */

@@ -48,7 +48,7 @@ message. A pull request title is not a place reasoning fits.
 | --- | --- |
 | Something is broken | **Bug report** |
 | Something should exist, inside the current surface | **Feature request** |
-| It needs a new MCP tool, scope kind, operation, or dependency | **Design change** |
+| It needs a new MCP tool, scope kind, operation, contract shape, or dependency | **Design change** |
 
 Once it exists, anyone can claim it with `/assign` — see **Claiming work**
 above. You do not have to be the person who opened it.
@@ -138,10 +138,13 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
   `packages/server`. Everything else is Node's standard library, the ledger
   included: it is SQLite through `node:sqlite`. No native module, so a plain
   `npm install -g` needs no install script and no flag.
-- Exactly 8 MCP tools, 7 scope kinds, 6 operations. Adding one is a design
-  change: open an issue first.
+- Exactly 8 MCP tools, 9 scope kinds, 6 operations, and 5 contract shapes.
+  Adding one is a design change: open an issue first.
 - Under-block rather than over-block. An uncertain verdict returns `warn`,
-  never `block`. A false positive makes people uninstall the tool.
+  never `block`. A false positive makes people uninstall the tool. The
+  near-miss naming check is where this bites hardest: it is capped at `warn`
+  in the type system, and its false-positive corpus is deliberately larger
+  than its true-positive one.
 - Leases are advisory and expire. A crashed agent must never be able to wedge
   a repository.
 - The `events` table is append-only. No `UPDATE`, no `DELETE`.

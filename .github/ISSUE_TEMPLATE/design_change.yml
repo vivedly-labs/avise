@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        avise has deliberate limits: 8 MCP tools, 7 scope kinds, 6 operations,
+        avise has deliberate limits: 8 MCP tools, 9 scope kinds, 6 operations,
         and two runtime dependencies. Several things are recorded as explicitly
         out of scope in [`docs/decisions.md`](../../docs/decisions.md).
 
@@ -23,7 +23,7 @@ body:
     id: why-existing
     attributes:
       label: Why the existing surface cannot cover it
-      description: Which of the 7 scope kinds and 6 operations you tried, and how each falls short.
+      description: Which of the 9 scope kinds and 6 operations you tried, and how each falls short.
     validations:
       required: true
   - type: textarea
