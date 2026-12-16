@@ -9,6 +9,7 @@ import { ui } from './ui/index.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
+import { BUILT_IN_SKILLS } from './agents/skills.js';
 import {
   AUTH_MODES,
   describeAuth,
@@ -40,6 +41,7 @@ Usage:
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
   avise agents                               agent CLIs on PATH, and your saved setups
+  avise skills                               list built-in skills and trust requirements
   avise setups [list]                        list, inspect, rename or remove saved setups
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
@@ -349,6 +351,21 @@ switch (command) {
     out.push('');
     out.push('Trust levels for --trust:');
     for (const t of TRUST_LEVELS) out.push(`  ${t.padEnd(6)} ${describeTrust(t)}`);
+    process.stdout.write(`${out.join('\n')}\n`);
+    process.exit(0);
+    break;
+  }
+
+  case 'skills': {
+    if (values.json === true) {
+      process.stdout.write(`${JSON.stringify(BUILT_IN_SKILLS, null, 2)}\n`);
+      process.exit(0);
+    }
+    const out = ['avise built-in skills:'];
+    for (const skill of BUILT_IN_SKILLS) {
+      out.push(`  ${skill.id.padEnd(24)} ${skill.label} · requires ${skill.requiredTrust}`);
+      out.push(`                           ${skill.description}`);
+    }
     process.stdout.write(`${out.join('\n')}\n`);
     process.exit(0);
     break;
