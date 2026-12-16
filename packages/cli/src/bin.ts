@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
 import { ui } from './ui/index.js';
+import { loadScene, SCENE_EXT } from './scene.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
@@ -40,6 +41,7 @@ Usage:
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
+  avise open <file.psf>                      reopen a saved project, agents and all
   avise agents                               agent CLIs on PATH, and your saved setups
   avise skills                               list built-in skills and trust requirements
   avise setups [list]                        list, inspect, rename or remove saved setups
@@ -77,6 +79,7 @@ Options:
   --model <m>   the model to pass the agent, if it takes one.
   --project-name <name>  label this watch tab and its project state.
   --project-page          open directly into the new-project brief screen.
+  --scene <file.psf>      reopen a project saved from the live view with ctrl+s.
   --save-as <n> remember this launch as a reusable setup called <n>: the agent,
                 the model, the trust level and the credential, but never the
                 prompt. "avise agents" lists them; --as launches one.
@@ -180,6 +183,7 @@ try {
       model: { type: 'string' },
       'project-name': { type: 'string' },
       'project-page': { type: 'boolean', default: false },
+      scene: { type: 'string' },
       port: { type: 'string' },
       host: { type: 'string' },
       http: { type: 'boolean', default: false },
@@ -391,6 +395,7 @@ switch (command) {
     break;
   }
 
+  case 'open':
   case 'run':
   case 'watch': {
     const paths = resolvePaths({ ...dbOpt });
@@ -407,6 +412,26 @@ switch (command) {
     const secs = values.for === undefined ? undefined : Number(values.for);
     if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
       fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
+    }
+
+    // `avise open <file>` and `avise watch --scene <file>` are the same
+    // thing, because `open` is the word people reach for and `--scene` is
+    // the one that composes with the other watch flags. One resolves to the
+    // other here rather than growing a second path through the view.
+    const scenePath =
+      command === 'open' ? positionals[1] : (values.scene as string | undefined);
+    if (command === 'open' && scenePath === undefined) {
+      fail(
+        'open needs the scene file to reopen',
+        `Try: avise open ./.avise/scenes/my-project${SCENE_EXT}  (a scene is written from the live view with ctrl+s)`,
+      );
+    }
+    if (scenePath !== undefined) {
+      // Checked here rather than inside the view, where the message would
+      // flash past a full-screen redraw. A mistyped path is the common
+      // failure and it deserves the shell's full attention.
+      const check = loadScene(scenePath);
+      if (!check.ok) fail(check.error, 'A scene file is written from the live view with ctrl+s.');
     }
 
     // The trust level is validated before anything is launched, and the
@@ -485,7 +510,10 @@ switch (command) {
       if (values.auth === undefined) auth = fromSetup.auth;
     }
 
-    const prompt = positionals.slice(1).join(' ').trim();
+    // `open`'s positional is the scene file, already consumed above, so it
+    // is not a prompt. Without this, `avise open x.psf` would read the path
+    // as something to say to an agent.
+    const prompt = command === 'open' ? '' : positionals.slice(1).join(' ').trim();
     if (command === 'run' && prompt === '' && values.cmd === undefined) {
       fail(
         'run needs a prompt',
@@ -514,6 +542,7 @@ switch (command) {
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
         ...(values['project-name'] !== undefined ? { projectName: values['project-name'] } : {}),
         ...(values['project-page'] === true ? { projectPage: true } : {}),
+        ...(scenePath !== undefined ? { scenePath } : {}),
         ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
         ...(command === 'run'
           ? {

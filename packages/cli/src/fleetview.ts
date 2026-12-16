@@ -893,7 +893,7 @@ export function emptyFleet(u: Ui, elapsed: number, available: number): string[] 
   );
   if (available > 0) {
     out.push(
-      u.cut(`    ${u.bold('P')}${u.muted(' starts a project: brief -> orchestrator -> default fleet.')}`, u.width),
+      u.cut(`    ${u.bold('P')}${u.muted(' starts a project: one orchestrator, which hires the rest itself.')}`, u.width),
     );
     out.push(
       u.cut(`    ${u.bold('n')}${u.muted(' launches one here, with a prompt and a trust level.')}`, u.width),
