@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 
 import { LineAssembler, Transcript, type LineKind } from './lines.js';
 import type { AgentEvent } from './protocol.js';
+import type { BuiltInAgentRole } from './catalog.js';
 import { spawnShape, type Auth, type Recipe, type Trust } from './recipes.js';
 
 /**
@@ -68,6 +69,8 @@ export interface SessionOptions {
   /** The name avise expects to see register in the ledger. */
   readonly name: string;
   readonly recipe: Recipe;
+  /** The catalog role this session was hired for, when it was hired for one. */
+  readonly role?: BuiltInAgentRole | null;
   readonly bin: string;
   readonly trust: Trust;
   /** Which credential the agent authenticates with. */
@@ -124,6 +127,7 @@ export class Session {
   readonly handle: string;
   readonly name: string;
   readonly recipe: Recipe;
+  readonly role: BuiltInAgentRole | null;
   readonly trust: Trust;
   readonly auth: Auth;
   readonly model: string | null;
@@ -154,12 +158,13 @@ export class Session {
     this.handle = opts.handle;
     this.name = opts.name;
     this.recipe = opts.recipe;
+    this.role = opts.role ?? null;
     this.trust = opts.trust;
     this.auth = opts.auth;
     this.model = opts.model;
     this.cwd = opts.cwd;
     this.#conversationId = randomUUID();
-    this.transcript = new Transcript(opts.transcriptSize ?? 2000);
+    this.transcript = new Transcript(opts.transcriptSize ?? 6000);
     this.#bin = opts.bin;
     this.#mcpConfig = opts.mcpConfig;
     this.#onChange = opts.onChange;
@@ -232,7 +237,13 @@ export class Session {
   send(prompt: string): void {
     const text = prompt.trim();
     if (text === '' || this.#disposed) return;
-    this.transcript.push('echo', text, Date.now());
+    // Echoed one line per line. `Transcript.push` strips control characters
+    // on the way in, newlines included, so a multi-line prompt stored as a
+    // single line comes back with its paragraphs run together — which is
+    // exactly what a delivered fleet message looks like, and those are the
+    // longest prompts anything sends.
+    const at = Date.now();
+    for (const line of text.split('\n')) this.transcript.push('echo', line, at);
     this.#queue.push(text);
     this.#onChange();
     if (!this.busy) this.#startNextTurn();
@@ -559,7 +570,7 @@ export class Session {
    */
   #preamble(): string {
     if (this.#mcpConfig === null) return '';
-    return [
+    const lines = [
       '[avise] This repository is coordinated by avise, the referee for',
       'parallel agents. Before your first write, call register_agent with',
       'exactly this name, then declare_intent with the scopes you are about',
@@ -570,10 +581,114 @@ export class Session {
       'The avise tools are available to you whatever else you are permitted',
       'to do, because they only write to the coordination ledger. Read',
       'AVISE.md for the full protocol.',
-      '',
-      '--- your task ---',
-      '',
-    ].join('\n');
+    ];
+
+    const role = this.role;
+    if (role !== null) {
+      // The initialisation step the user sees a loader for. It is one tool
+      // call inside the first turn rather than a turn of its own, which is
+      // the difference between a boundary that costs a second and one that
+      // costs the price of a whole extra round trip before any work starts.
+      //
+      // avise has already written a boundary for this role, so the agent is
+      // bounded whether or not it does this — and the call below is how it
+      // reads its own brief and *narrows* that seed to what it actually
+      // intends to do. It can only narrow; the referee refuses the rest.
+      lines.push(
+        '',
+        '[avise] Initialise yourself before anything else:',
+        '',
+        `  1. Read your role description above. You were hired as: ${role.label}.`,
+        '  2. Call declare_boundary with what that role does and does not do.',
+        `     avise has already seeded one for you — "${role.boundary.summary}" —`,
+        '     so call get_boundary first and narrow it if your brief is tighter.',
+        '     You cannot widen it, and being refused is the system working.',
+        '  3. Call read_messages. Other agents may already have left you work.',
+        '',
+        'Do all three before your first substantive action, then get on with',
+        'the task. They take one tool call each.',
+      );
+    }
+
+    lines.push('', '--- your task ---', '');
+    return lines.join('\n');
+  }
+
+  /**
+   * Hand this agent messages the fleet has sent it.
+   *
+   * Delivered as an ordinary prompt, because a turn-based session has no
+   * other way in — there is no socket to push to, and inventing one would
+   * mean owning a long-lived child process, which is the design this file
+   * exists to avoid. A message therefore arrives the way a human instruction
+   * does, clearly labelled as coming from another agent rather than from the
+   * developer, so the recipient does not mistake a colleague's suggestion
+   * for the user's instruction.
+   */
+  deliver(messages: ReadonlyArray<{ from: string; subject: string; body: string; broadcast: boolean }>): void {
+    if (messages.length === 0 || this.#disposed) return;
+    const blocks = messages.map((m) =>
+      [
+        `From: ${m.from}${m.broadcast ? '  (sent to the whole fleet)' : ''}`,
+        `Subject: ${m.subject}`,
+        '',
+        m.body,
+      ].join('\n'),
+    );
+    this.send(
+      [
+        `[avise] ${messages.length} message${messages.length === 1 ? '' : 's'} from the fleet.`,
+        'This is another agent talking to you, not the developer. Act on it if it',
+        'is within your boundary; reply with send_message either way, and say so',
+        'plainly if you are declining.',
+        '',
+        blocks.join('\n\n---\n\n'),
+      ].join('\n'),
+    );
+  }
+
+  /**
+   * Reattach this session to a conversation it was having before.
+   *
+   * The conversation itself was never avise's to keep: it lives in the
+   * provider's own store, keyed by an id. So restoring a project does not
+   * replay anything into a model — it hands back the id, and the next
+   * prompt resumes the real conversation with its full context intact.
+   *
+   * `everRan` is set with it, and has to be: `#startNextTurn` only passes
+   * `--resume` once a turn has actually run, which is the guard that stops
+   * avise resuming a conversation the provider has never heard of. A
+   * restored session has run a turn — just not in this process — and
+   * without this it would start a brand new conversation under an old name,
+   * which is the quietest possible way to lose four hours of context.
+   *
+   * The transcript is replayed for the reader, not the model. It is what
+   * makes a reopened project look like the one you closed instead of a row
+   * of blank panes.
+   */
+  restore(input: {
+    conversationId: string;
+    transcript?: ReadonlyArray<{ kind: LineKind; text: string; at: number; label?: string }>;
+    stats?: { turns?: number; costUsd?: number; startedAt?: number };
+  }): void {
+    this.#conversationId = input.conversationId;
+    this.#everRan = true;
+    for (const line of input.transcript ?? []) {
+      this.transcript.push(line.kind, line.text, line.at, line.label);
+    }
+    this.#stats = {
+      ...this.#stats,
+      turns: input.stats?.turns ?? this.#stats.turns,
+      costUsd: input.stats?.costUsd ?? this.#stats.costUsd,
+      startedAt: input.stats?.startedAt ?? this.#stats.startedAt,
+    };
+    this.transcript.push(
+      'notice',
+      'restored from a saved scene — send a prompt and it picks up where it left off',
+      Date.now(),
+    );
+    this.#setState('idle');
+    this.#onChange();
   }
 
   /** Stop for good: no more turns, queue dropped, process killed. */
