@@ -78,6 +78,61 @@ function oneLine(text: string, limit = 400): string {
 }
 
 /**
+ * The most text one agent message may contribute to a transcript.
+ *
+ * Generous rather than tight. The point of these constants is to stop a
+ * runaway — an agent that pastes a minified bundle into its reply — and not
+ * to decide how much of an answer a person is allowed to read. The old
+ * behaviour cut every message at 400 characters, which is about four lines,
+ * and four lines is shorter than almost any useful answer: a plan, a
+ * handover, a list of findings were all delivered with their endings
+ * removed, and the reader could not tell the difference between "the agent
+ * stopped there" and "avise stopped showing it there".
+ */
+const MAX_MESSAGE_CHARS = 24_000;
+const MAX_MESSAGE_LINES = 400;
+
+/**
+ * A whole message, as transcript lines.
+ *
+ * One event per line, because `Transcript.push` sanitises control characters
+ * on the way in — newlines included — so a multi-line string stored as one
+ * line comes back as its paragraphs run together. Splitting here keeps the
+ * agent's own structure: its headings, its numbered steps, its blank lines
+ * between paragraphs.
+ *
+ * Blank lines are kept, except at the very start and the very end. A blank
+ * line inside a message is the author separating two thoughts, and dropping
+ * it is the difference between a readable plan and a wall.
+ *
+ * Truncation still exists, and when it happens it says so on its own line.
+ * Silently ending a message with an ellipsis is the failure this function
+ * replaces: the reader has to be able to tell a cut from a conclusion.
+ */
+export function proseLines(text: string): string[] {
+  let body = text.replace(/\r\n?/g, '\n');
+  let cut = false;
+  if (body.length > MAX_MESSAGE_CHARS) {
+    body = body.slice(0, MAX_MESSAGE_CHARS);
+    cut = true;
+  }
+  const lines = body.split('\n').map((l) => l.replace(/\t/g, '  ').trimEnd());
+  while (lines.length > 0 && lines[0] === '') lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  if (lines.length > MAX_MESSAGE_LINES) {
+    lines.length = MAX_MESSAGE_LINES;
+    cut = true;
+  }
+  if (cut) lines.push(`[avise: message cut here — it was longer than ${MAX_MESSAGE_LINES} lines]`);
+  return lines;
+}
+
+/** `proseLines`, as the events a message turns into. */
+function proseEvents(kind: 'text' | 'thinking', text: string): AgentEvent[] {
+  return proseLines(text).map((line) => ({ kind, text: line }) as AgentEvent);
+}
+
+/**
  * The one-line summary of a tool call.
  *
  * A tool call rendered as its JSON arguments is unreadable at terminal width
@@ -190,11 +245,9 @@ export const claudeAdapter: Adapter = (line) => {
       const block = (raw ?? {}) as Record<string, unknown>;
       const bt = block['type'];
       if (bt === 'text' && typeof block['text'] === 'string') {
-        const t = oneLine(block['text'] as string);
-        if (t !== '') out.push({ kind: 'text', text: t });
+        out.push(...proseEvents('text', block['text'] as string));
       } else if (bt === 'thinking' && typeof block['thinking'] === 'string') {
-        const t = oneLine(block['thinking'] as string, 200);
-        if (t !== '') out.push({ kind: 'thinking', text: t });
+        out.push(...proseEvents('thinking', block['thinking'] as string));
       } else if (bt === 'tool_use' && typeof block['name'] === 'string') {
         const name = block['name'] as string;
         out.push({
@@ -207,12 +260,12 @@ export const claudeAdapter: Adapter = (line) => {
         const err = block['is_error'] === true;
         const body = block['content'];
         let detail = '';
-        if (typeof body === 'string') detail = oneLine(body, 160);
+        if (typeof body === 'string') detail = oneLine(body, 2000);
         else if (Array.isArray(body)) {
           const first = body.find(
             (b) => (b as Record<string, unknown>)?.['type'] === 'text',
           ) as Record<string, unknown> | undefined;
-          if (typeof first?.['text'] === 'string') detail = oneLine(first['text'] as string, 160);
+          if (typeof first?.['text'] === 'string') detail = oneLine(first['text'] as string, 2000);
         }
         // Only failures are surfaced. A successful tool result is the file
         // the agent just read, and echoing it would bury the agent's own
@@ -225,7 +278,7 @@ export const claudeAdapter: Adapter = (line) => {
 
   if (type === 'result') {
     const isError = msg['is_error'] === true;
-    const result = typeof msg['result'] === 'string' ? oneLine(msg['result'], 200) : '';
+    const result = typeof msg['result'] === 'string' ? oneLine(msg['result'], 2000) : '';
     const subtype = typeof msg['subtype'] === 'string' ? (msg['subtype'] as string) : '';
     const num = (k: string): number | null =>
       typeof msg[k] === 'number' && Number.isFinite(msg[k]) ? (msg[k] as number) : null;
@@ -283,10 +336,10 @@ export const codexAdapter: Adapter = (line) => {
     const item = (inner['item'] ?? {}) as Record<string, unknown>;
     const itemType = typeof item['type'] === 'string' ? (item['type'] as string) : '';
     if (itemType === 'agent_message' && typeof item['text'] === 'string') {
-      return [{ kind: 'text', text: oneLine(item['text'] as string) }];
+      return proseEvents('text', item['text'] as string);
     }
     if (itemType === 'reasoning' && typeof item['text'] === 'string') {
-      return [{ kind: 'thinking', text: oneLine(item['text'] as string, 200) }];
+      return proseEvents('thinking', item['text'] as string);
     }
     if (itemType === 'command_execution') {
       const command = typeof item['command'] === 'string' ? item['command'] as string : '';
@@ -315,7 +368,7 @@ export const codexAdapter: Adapter = (line) => {
   if (kind === 'turn.failed') {
     const error = (inner['error'] ?? {}) as Record<string, unknown>;
     const message = typeof error['message'] === 'string' ? error['message'] as string : 'the agent turn failed';
-    return [{ kind: 'turn-end', ok: false, summary: oneLine(message, 200), costUsd: null, turns: null, durationMs: null }];
+    return [{ kind: 'turn-end', ok: false, summary: oneLine(message, 2000), costUsd: null, turns: null, durationMs: null }];
   }
 
   if (kind === 'session_configured' || kind === 'task_started') {
@@ -329,10 +382,10 @@ export const codexAdapter: Adapter = (line) => {
     ];
   }
   if (kind === 'agent_reasoning' && typeof inner['text'] === 'string') {
-    return [{ kind: 'thinking', text: oneLine(inner['text'] as string, 200) }];
+    return proseEvents('thinking', inner['text'] as string);
   }
   if (kind === 'agent_message' && typeof inner['message'] === 'string') {
-    return [{ kind: 'text', text: oneLine(inner['message'] as string) }];
+    return proseEvents('text', inner['message'] as string);
   }
   if (kind === 'exec_command_begin') {
     const cmd = Array.isArray(inner['command'])
@@ -365,7 +418,7 @@ export const codexAdapter: Adapter = (line) => {
       {
         kind: 'turn-end',
         ok: true,
-        summary: typeof inner['last_agent_message'] === 'string' ? oneLine(inner['last_agent_message'] as string, 200) : 'done',
+        summary: typeof inner['last_agent_message'] === 'string' ? oneLine(inner['last_agent_message'] as string, 2000) : 'done',
         costUsd: null,
         turns: null,
         durationMs: null,
@@ -374,7 +427,7 @@ export const codexAdapter: Adapter = (line) => {
   }
   if (kind === 'error' || kind === 'stream_error') {
     const message = typeof inner['message'] === 'string' ? (inner['message'] as string) : 'the agent reported an error';
-    return [{ kind: 'turn-end', ok: false, summary: oneLine(message, 200), costUsd: null, turns: null, durationMs: null }];
+    return [{ kind: 'turn-end', ok: false, summary: oneLine(message, 2000), costUsd: null, turns: null, durationMs: null }];
   }
   return [];
 };
@@ -390,5 +443,5 @@ export const codexAdapter: Adapter = (line) => {
  */
 export const plainAdapter: Adapter = (line) => {
   const text = line.trim();
-  return text === '' ? [] : [{ kind: 'raw', text: oneLine(text, 2000) }];
+  return text === '' ? [] : [{ kind: 'raw', text: clip(text, MAX_MESSAGE_CHARS) }];
 };

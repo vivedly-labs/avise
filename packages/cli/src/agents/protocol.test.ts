@@ -16,6 +16,7 @@ import {
   codexAdapter,
   isAviseTool,
   plainAdapter,
+  proseLines,
   shortToolName,
   toolDetail,
   type AgentEvent,
@@ -161,14 +162,48 @@ test('non-JSON output is shown, and half a JSON object is reported as truncated'
   assert.deepEqual(claudeAdapter('   '), []);
 });
 
-test('a multi-line text block is flattened to one row', () => {
-  const [e] = claudeAdapter(
+test("a multi-line message keeps the agent's own line breaks", () => {
+  // It used to be flattened to one row and then cut at 400 characters, which
+  // is about four lines. Every plan, handover and list of findings arrived
+  // with its ending removed and an ellipsis in place of it, and the reader
+  // could not tell that from an agent that had simply stopped talking.
+  const events = claudeAdapter(
     JSON.stringify({
       type: 'assistant',
       message: { content: [{ type: 'text', text: 'one\n\ntwo   three\n' }] },
     }),
   );
-  assert.equal(e?.kind === 'text' ? e.text : '', 'one two three');
+  assert.deepEqual(
+    events.map((e) => (e.kind === 'text' ? e.text : `?${e.kind}`)),
+    ['one', '', 'two   three'],
+  );
+});
+
+test('a long message arrives whole, and says so when it genuinely is cut', () => {
+  const body = Array.from({ length: 40 }, (_, i) => `line ${i} ${'x'.repeat(40)}`).join('\n');
+  const events = claudeAdapter(
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: body }] } }),
+  );
+  assert.equal(events.length, 40, 'every line of a 1,700-character message survives');
+  assert.ok(
+    events.every((e) => (e.kind === 'text' ? !e.text.endsWith('…') : true)),
+    'nothing is silently elided',
+  );
+
+  // The cap still exists; it just announces itself rather than trailing off.
+  const huge = Array.from({ length: 600 }, (_, i) => `line ${i}`).join('\n');
+  const cut = claudeAdapter(
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: huge }] } }),
+  );
+  assert.ok(cut.length < 600);
+  const last = cut[cut.length - 1];
+  assert.match(last?.kind === 'text' ? last.text : '', /avise: message cut here/);
+});
+
+test('proseLines trims the ends of a message without eating its paragraphs', () => {
+  assert.deepEqual(proseLines('\n\nfirst\n\nsecond\n\n'), ['first', '', 'second']);
+  assert.deepEqual(proseLines(''), []);
+  assert.deepEqual(proseLines('solo'), ['solo']);
 });
 
 test('a tool detail names the identifying argument, whatever the tool', () => {
