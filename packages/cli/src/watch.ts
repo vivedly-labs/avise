@@ -1600,7 +1600,9 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
 
   const openProjectTab = (): boolean => {
     if (process.platform !== 'win32') return false;
-    const wt = findOnPath('wt.exe');
+    // findOnPath applies PATHEXT itself; passing `wt.exe` would make it look
+    // for `wt.exe.exe` and silently force the same-tab fallback.
+    const wt = findOnPath('wt');
     if (wt === null || process.argv[1] === undefined) return false;
     const projectDir = join(cwd, '.avise', 'projects', `new-${Date.now()}`);
     const projectDb = join(projectDir, 'ledger.db');
