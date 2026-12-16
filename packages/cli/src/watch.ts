@@ -984,8 +984,9 @@ export function stillFrame(
   snap: WatchSnapshot,
   now: number,
   fleet: FleetSnapshot = EMPTY_FLEET,
+  projectName?: string,
 ): string[] {
-  return frame(u, snap, baseState(now, { showPets: false }), 28, fleet);
+  return frame(u, snap, baseState(now, { showPets: false, projectName }), 28, fleet);
 }
 
 function readSnapshot(ledger: Ledger): WatchSnapshot {
@@ -1243,7 +1244,9 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   // -------------------------------------------------- the non-interactive path
   if (!canRunLive(caps)) {
     if (opts.launch === undefined) {
-      process.stdout.write(stillFrame(u, snap, Date.now(), projectFleet(fleet)).join('\n') + '\n');
+      process.stdout.write(
+        stillFrame(u, snap, Date.now(), projectFleet(fleet), opts.projectName ?? basename(cwd)).join('\n') + '\n',
+      );
       return;
     }
     const err = launch(opts.launch);
