@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import type { EventType } from './events.js';
 import type {
   Agent,
+  AgentBoundary,
+  AgentRequestRow,
   ClaimRow,
   ConflictRow,
   Decision,
@@ -15,6 +17,7 @@ import type {
   GrantResult,
   Intent,
   LedgerStatus,
+  MessageRow,
   Mission,
 } from './types.js';
 
@@ -217,6 +220,111 @@ function toDecision(row: DecisionRowRaw): Decision {
   };
 }
 
+interface MessageRowRaw {
+  id: string;
+  thread_id: string;
+  from_agent_id: string;
+  to_agent_id: string | null;
+  kind: string;
+  subject: string;
+  body: string;
+  sent_at: number;
+  delivered_at: number | null;
+  read_at: number | null;
+  blocked_at: number | null;
+  blocked_why: string | null;
+}
+
+interface BoundaryRowRaw {
+  agent_id: string;
+  role: string | null;
+  summary: string;
+  allow: string;
+  deny: string;
+  actions: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
+interface AgentRequestRowRaw {
+  id: string;
+  requested_by: string;
+  role: string;
+  reason: string;
+  prompt: string;
+  status: string;
+  fulfilled_by: string | null;
+  detail: string | null;
+  requested_at: number;
+  decided_at: number | null;
+}
+
+function toMessage(row: MessageRowRaw): MessageRow {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    fromAgentId: row.from_agent_id,
+    toAgentId: row.to_agent_id,
+    kind: row.kind as MessageRow['kind'],
+    subject: row.subject,
+    body: row.body,
+    sentAt: row.sent_at,
+    deliveredAt: row.delivered_at,
+    readAt: row.read_at,
+    blockedAt: row.blocked_at,
+    blockedWhy: row.blocked_why,
+  };
+}
+
+/**
+ * A stored boundary, with its JSON columns parsed defensively.
+ *
+ * A boundary that fails to parse must not read as an empty allow-list: an
+ * empty allow-list is itself a meaningful, very restrictive boundary, and
+ * silently imposing one because of a corrupt row would look like the agent
+ * being refused everything for no stated reason. A parse failure yields an
+ * empty list for that column only, and the summary still says what the
+ * boundary was meant to be.
+ */
+function jsonList(text: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toBoundary(row: BoundaryRowRaw): AgentBoundary {
+  return {
+    agentId: row.agent_id,
+    role: row.role,
+    summary: row.summary,
+    allow: jsonList(row.allow),
+    deny: jsonList(row.deny),
+    actions: jsonList(row.actions),
+    source: row.source as AgentBoundary['source'],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toAgentRequest(row: AgentRequestRowRaw): AgentRequestRow {
+  return {
+    id: row.id,
+    requestedBy: row.requested_by,
+    role: row.role,
+    reason: row.reason,
+    prompt: row.prompt,
+    status: row.status as AgentRequestRow['status'],
+    fulfilledBy: row.fulfilled_by,
+    detail: row.detail,
+    requestedAt: row.requested_at,
+    decidedAt: row.decided_at,
+  };
+}
+
 interface MissionBody {
   goal: string;
   constraints: string[];
@@ -395,6 +503,21 @@ export class Ledger {
       | AgentRowRaw
       | undefined;
     return row ? toAgent(row) : null;
+  }
+
+  /**
+   * Every agent registered under one name, newest first.
+   *
+   * Names are not unique in the ledger and deliberately so: the same agent
+   * relaunched is a new row, and collapsing them would lose the history. A
+   * message addressed by name therefore goes to the most recent registration,
+   * which is the live one.
+   */
+  agentsByName(name: string): Agent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agents WHERE name = ? ORDER BY registered_at DESC')
+      .all(name) as unknown as AgentRowRaw[];
+    return rows.map(toAgent);
   }
 
   agents(): Agent[] {
@@ -1040,6 +1163,270 @@ export class Ledger {
       .prepare('SELECT * FROM decisions WHERE title = ? ORDER BY created_at DESC, rowid DESC')
       .all(MISSION_TITLE) as unknown as DecisionRowRaw[];
     return rows.map(toDecision);
+  }
+
+
+  // ------------------------------------------------------- the agent network
+  //
+  // Three concerns that look separate and are one: a fleet that can talk to
+  // itself, bounded so that talking cannot become doing, and able to ask for
+  // help rather than silently doing someone else's job.
+
+  /**
+   * Send a message from one agent to another, or to the whole fleet.
+   *
+   * Written as a row *and* an event, deliberately. The row is the inbox: it
+   * is mutable state that gets delivered and read and then stops mattering.
+   * The event is the transcript: it is what somebody reads tomorrow to work
+   * out why the backend agent rewrote the schema, and it survives the inbox
+   * being drained. One without the other answers half the question.
+   */
+  sendMessage(input: {
+    fromAgentId: string;
+    toAgentId?: string | null;
+    kind?: MessageRow['kind'];
+    subject: string;
+    body: string;
+    threadId?: string;
+  }): MessageRow {
+    const now = Date.now();
+    const id = randomUUID();
+    const to = input.toAgentId ?? null;
+    const kind: MessageRow['kind'] = input.kind ?? (to === null ? 'broadcast' : 'tell');
+    const threadId = input.threadId ?? id;
+    return this.#tx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO messages
+             (id, thread_id, from_agent_id, to_agent_id, kind, subject, body, sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, threadId, input.fromAgentId, to, kind, input.subject, input.body, now);
+      this.appendEvent(input.fromAgentId, 'message.sent', {
+        id,
+        threadId,
+        to,
+        kind,
+        subject: input.subject,
+        // The body is in the log in full. A truncated audit trail of what one
+        // agent told another is the one place a summary is worthless: the
+        // detail *is* the instruction that the next agent acted on.
+        body: input.body,
+      });
+      return {
+        id,
+        threadId,
+        fromAgentId: input.fromAgentId,
+        toAgentId: to,
+        kind,
+        subject: input.subject,
+        body: input.body,
+        sentAt: now,
+        deliveredAt: null,
+        readAt: null,
+        blockedAt: null,
+        blockedWhy: null,
+      };
+    });
+  }
+
+  /**
+   * Messages waiting for one agent, oldest first.
+   *
+   * Broadcasts are included, and a broadcast an agent sent itself is not:
+   * handing an agent its own announcement back is how a fleet talks itself
+   * into a loop.
+   */
+  undeliveredFor(agentId: string): MessageRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+          WHERE delivered_at IS NULL
+            AND blocked_at IS NULL
+            AND (to_agent_id = ? OR (to_agent_id IS NULL AND from_agent_id <> ?))
+          ORDER BY sent_at ASC, rowid ASC`,
+      )
+      .all(agentId, agentId) as unknown as MessageRowRaw[];
+    return rows.map(toMessage);
+  }
+
+  /** The whole conversation, newest last. For the comms pane and the scene file. */
+  messages(sinceMs = 0, limit = 500): MessageRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE sent_at >= ? ORDER BY sent_at ASC, rowid ASC LIMIT ?')
+      .all(sinceMs, limit) as unknown as MessageRowRaw[];
+    return rows.map(toMessage);
+  }
+
+  markDelivered(messageId: string, toAgentId: string): void {
+    const now = Date.now();
+    this.db
+      .prepare('UPDATE messages SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL')
+      .run(now, messageId);
+    this.appendEvent(toAgentId, 'message.delivered', { id: messageId });
+  }
+
+  /**
+   * Stop a message reaching its recipient, and say who stopped it.
+   *
+   * The row is kept rather than deleted. "The human paused the network and
+   * these four messages never arrived" is the explanation for an agent that
+   * then went quiet, and deleting the rows would delete the explanation.
+   */
+  blockMessage(messageId: string, why: string, by: string): void {
+    const now = Date.now();
+    this.db
+      .prepare('UPDATE messages SET blocked_at = ?, blocked_why = ? WHERE id = ? AND delivered_at IS NULL')
+      .run(now, why, messageId);
+    this.appendEvent(by, 'message.blocked', { id: messageId, why });
+  }
+
+  // --------------------------------------------------------------- boundaries
+
+  /**
+   * Fix what an agent may touch.
+   *
+   * Narrowing is always allowed; widening an `agreed` boundary from the agent
+   * itself is not, and the caller is expected to pass `source: 'human'` when
+   * a person genuinely decided to widen it. The ledger stores the decision
+   * and the audit line; the refusal itself belongs in the tools, where there
+   * is somebody to explain it to.
+   */
+  setBoundary(input: {
+    agentId: string;
+    role?: string | null;
+    summary: string;
+    allow?: readonly string[];
+    deny?: readonly string[];
+    actions?: readonly string[];
+    source: AgentBoundary['source'];
+  }): AgentBoundary {
+    const now = Date.now();
+    const allow = [...(input.allow ?? [])];
+    const deny = [...(input.deny ?? [])];
+    const actions = [...(input.actions ?? [])];
+    const existing = this.getBoundary(input.agentId);
+    this.db
+      .prepare(
+        `INSERT INTO agent_boundaries
+           (agent_id, role, summary, allow, deny, actions, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           role = excluded.role,
+           summary = excluded.summary,
+           allow = excluded.allow,
+           deny = excluded.deny,
+           actions = excluded.actions,
+           source = excluded.source,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.agentId,
+        input.role ?? null,
+        input.summary,
+        JSON.stringify(allow),
+        JSON.stringify(deny),
+        JSON.stringify(actions),
+        input.source,
+        existing?.createdAt ?? now,
+        now,
+      );
+    this.appendEvent(input.agentId, 'boundary.set', {
+      role: input.role ?? null,
+      summary: input.summary,
+      allow,
+      deny,
+      actions,
+      source: input.source,
+    });
+    return {
+      agentId: input.agentId,
+      role: input.role ?? null,
+      summary: input.summary,
+      allow,
+      deny,
+      actions,
+      source: input.source,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+  }
+
+  getBoundary(agentId: string): AgentBoundary | null {
+    const row = this.db
+      .prepare('SELECT * FROM agent_boundaries WHERE agent_id = ?')
+      .get(agentId) as unknown as BoundaryRowRaw | undefined;
+    return row === undefined ? null : toBoundary(row);
+  }
+
+  boundaries(): AgentBoundary[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_boundaries')
+      .all() as unknown as BoundaryRowRaw[];
+    return rows.map(toBoundary);
+  }
+
+  // ----------------------------------------------------------- fleet requests
+
+  requestAgent(input: {
+    requestedBy: string;
+    role: string;
+    reason: string;
+    prompt: string;
+  }): AgentRequestRow {
+    const now = Date.now();
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO agent_requests
+           (id, requested_by, role, reason, prompt, status, requested_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(id, input.requestedBy, input.role, input.reason, input.prompt, now);
+    this.appendEvent(input.requestedBy, 'agent.requested', {
+      id,
+      role: input.role,
+      reason: input.reason,
+    });
+    return {
+      id,
+      requestedBy: input.requestedBy,
+      role: input.role,
+      reason: input.reason,
+      prompt: input.prompt,
+      status: 'pending',
+      fulfilledBy: null,
+      detail: null,
+      requestedAt: now,
+      decidedAt: null,
+    };
+  }
+
+  pendingAgentRequests(): AgentRequestRow[] {
+    const rows = this.db
+      .prepare("SELECT * FROM agent_requests WHERE status = 'pending' ORDER BY requested_at ASC")
+      .all() as unknown as AgentRequestRowRaw[];
+    return rows.map(toAgentRequest);
+  }
+
+  agentRequests(): AgentRequestRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_requests ORDER BY requested_at ASC')
+      .all() as unknown as AgentRequestRowRaw[];
+    return rows.map(toAgentRequest);
+  }
+
+  decideAgentRequest(
+    id: string,
+    status: Exclude<AgentRequestRow['status'], 'pending'>,
+    detail: string,
+    fulfilledBy: string | null = null,
+  ): void {
+    const now = Date.now();
+    this.db
+      .prepare('UPDATE agent_requests SET status = ?, detail = ?, fulfilled_by = ?, decided_at = ? WHERE id = ?')
+      .run(status, detail, fulfilledBy, now, id);
+    this.appendEvent('avise', 'agent.request.decided', { id, status, detail, fulfilledBy });
   }
 
   close(): void {

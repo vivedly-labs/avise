@@ -193,6 +193,13 @@ const EVENT_PHRASE: Readonly<Record<EventType, string>> = Object.freeze({
   'process.started': 'started a process',
   'process.exited': 'had a process exit',
   'process.reaped': 'was reaped by avise',
+  'message.sent': 'messaged the fleet',
+  'message.delivered': 'received a message',
+  'message.blocked': 'had a message blocked',
+  'boundary.set': 'had its boundary set',
+  'boundary.refused': 'was refused outside its boundary',
+  'agent.requested': 'asked for another agent',
+  'agent.request.decided': 'had an agent request decided',
 });
 
 /**
