@@ -16,6 +16,20 @@ export interface Policy {
   onBlock: 'refuse' | 'warn';
   /** How many blocks on one scope before `avise status` flags it for a human. */
   escalateAfter: number;
+  /**
+   * The most scopes one agent may hold at once.
+   *
+   * A blast-radius budget. Nothing else caps how much of the repository a
+   * single agent can take, so an agent that goes haywire and claims every
+   * path it can name locks everyone else out -- and the other agents get
+   * `blocked` verdicts that are perfectly correct and completely useless,
+   * because the holder is not coming back.
+   *
+   * The default is deliberately generous. A guardrail that fires during
+   * ordinary work gets configured away, and then it is not a guardrail; this
+   * one is sized to catch a runaway, not to ration honest agents.
+   */
+  maxConcurrentClaims: number;
   /** Per-normKey verdict ceilings for noisy paths. Only ever downgrades. */
   overrides: Record<string, Verdict>;
   /** Where the policy was read from, or null when defaults are in force. */
@@ -29,6 +43,7 @@ export const DEFAULT_POLICY: Readonly<Policy> = Object.freeze<Policy>({
   firstClaimWins: true,
   onBlock: 'refuse',
   escalateAfter: 2,
+  maxConcurrentClaims: 50,
   overrides: {},
   source: null,
   warnings: [],
@@ -40,6 +55,7 @@ function defaults(): Policy {
     firstClaimWins: DEFAULT_POLICY.firstClaimWins,
     onBlock: DEFAULT_POLICY.onBlock,
     escalateAfter: DEFAULT_POLICY.escalateAfter,
+    maxConcurrentClaims: DEFAULT_POLICY.maxConcurrentClaims,
     overrides: {},
     source: null,
     warnings: [],
@@ -92,7 +108,7 @@ export function parsePolicyToml(text: string, source: string | null = null): Pol
     const header = /^\[([^\]]+)\]$/.exec(line);
     if (header) {
       section = header[1]!.trim().toLowerCase();
-      if (section !== 'overrides') {
+      if (section !== 'overrides' && section !== 'limits') {
         policy.warnings.push(`${where}: unknown section [${header[1]!}] — ignored`);
       }
       continue;
@@ -113,6 +129,16 @@ export function parsePolicyToml(text: string, source: string | null = null): Pol
     }
 
     switch (key) {
+      case 'max_concurrent_claims': {
+        const n = Number(unquote(value));
+        if (Number.isSafeInteger(n) && n > 0) policy.maxConcurrentClaims = n;
+        else {
+          policy.warnings.push(
+            `${where}: max_concurrent_claims must be a positive integer — ignored`,
+          );
+        }
+        break;
+      }
       case 'lease_seconds': {
         const n = Number(unquote(value));
         if (Number.isFinite(n) && n > 0) policy.leaseSeconds = Math.floor(n);
