@@ -57,6 +57,7 @@ import {
 } from './agents/catalog.js';
 import {
   EMPTY_LOGS,
+  EVENT_FACE,
   logsPanel,
   maxLogScroll,
   nextTab,
@@ -723,25 +724,6 @@ function conflictsBlock(
   if (list.length > limit) out.push(`  ${u.muted(`+${list.length - limit} more`)}`);
   return out;
 }
-
-const EVENT_FACE: Readonly<Record<string, string>> = Object.freeze({
-  'agent.registered': 'joined',
-  'agent.token.issued': 'token',
-  'intent.status': 'status',
-  'intent.declared': 'declared',
-  'claim.granted': 'claimed',
-  'claim.denied': 'DENIED',
-  'claim.released': 'released',
-  'claim.expired': 'expired',
-  'conflict.detected': 'CONFLICT',
-  'conflict.resolved': 'resolved',
-  'decision.added': 'decided',
-  'intent.done': 'done',
-  'mission.set': 'mission',
-  'process.started': 'launched',
-  'process.exited': 'exited',
-  'process.reaped': 'REAPED',
-});
 
 function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit: number): string[] {
   if (limit <= 0) return [];

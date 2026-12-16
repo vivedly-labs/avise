@@ -184,7 +184,14 @@ function commsRows(u: Ui, data: LogsData, now: number, width: number): string[] 
   return out;
 }
 
-const EVENT_FACE: Readonly<Record<string, string>> = Object.freeze({
+/**
+ * A short face for each event type.
+ *
+ * Exported and shared with the board's activity feed: two copies of this map
+ * is how the board ends up printing a raw `message.blocked` next to a panel
+ * that calls the same event BLOCKED.
+ */
+export const EVENT_FACE: Readonly<Record<string, string>> = Object.freeze({
   'agent.registered': 'joined',
   'agent.token.issued': 'token',
   'intent.status': 'status',
