@@ -31,6 +31,7 @@ import {
   type Auth,
   type Trust,
 } from './agents/recipes.js';
+import type { AgentRoleId } from './agents/catalog.js';
 
 /** One agent, flattened for drawing. */
 export interface AgentCard {
@@ -409,6 +410,8 @@ export interface LauncherOption {
    */
   readonly canUseSubscription: boolean;
   readonly modelHints: readonly string[];
+  /** Built-in Avise role, when this is a role option rather than a provider. */
+  readonly roleId?: AgentRoleId;
 }
 
 export interface LauncherState {
@@ -434,6 +437,8 @@ export interface LauncherState {
   /** How many saved setups there are, for the line that points at them. */
   readonly saved: number;
   readonly hint: string | null;
+  /** Agent menu or project bootstrap flow. */
+  readonly mode?: 'agent' | 'project';
 }
 
 /**
@@ -512,12 +517,18 @@ function under(
  */
 export function launcherPanel(u: Ui, state: LauncherState): string[] {
   const body: string[] = [];
+  const project = state.mode === 'project';
+  if (project) {
+    body.push(u.cut(`    ${u.bold('Describe what you want to build.')}`, u.width));
+    body.push(...under(u, 'Avise will set the mission and start the orchestrator, idea, planning, and relevant coding roles.'));
+    body.push('');
+  }
 
   if (state.options.length === 0) {
     body.push(u.warn('No agent CLI was found on PATH.'));
     body.push('');
     for (const l of wrap(state.hint ?? '', u.width - 8)) body.push(u.muted(l));
-    return u.panel(body, { title: 'launch an agent', color: u.theme.warn });
+    return u.panel(body, { title: project ? 'start a project' : 'add an agent', color: u.theme.warn });
   }
 
   const option = state.options[Math.max(0, Math.min(state.options.length - 1, state.selected))];
@@ -626,7 +637,7 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
   body.push(
     fieldRow(u, 'prompt', on('prompt'), fieldLine(u, state.prompt, valueWidth, {
       focused: on('prompt'),
-      placeholder: 'what should it do?',
+      placeholder: project ? 'what are you trying to build?' : 'what should it do?',
     })),
   );
 
@@ -655,7 +666,7 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
   // fails the type check rather than becoming a Tab stop onto nothing.
   void fields;
 
-  return u.panel(body, { title: 'launch an agent', color: u.theme.brand });
+  return u.panel(body, { title: project ? 'start a project' : 'add an agent', color: u.theme.brand });
 }
 
 // ------------------------------------------------------------ saved setups
@@ -847,6 +858,9 @@ export function emptyFleet(u: Ui, elapsed: number, available: number): string[] 
     ),
   );
   if (available > 0) {
+    out.push(
+      u.cut(`    ${u.bold('P')}${u.muted(' starts a project: brief -> orchestrator -> default fleet.')}`, u.width),
+    );
     out.push(
       u.cut(`    ${u.bold('n')}${u.muted(' launches one here, with a prompt and a trust level.')}`, u.width),
     );

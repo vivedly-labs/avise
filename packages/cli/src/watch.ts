@@ -45,6 +45,7 @@ import { Ui } from './ui/components.js';
 import { stdoutCapabilities } from './ui/capabilities.js';
 import { LineEditor } from './ui/editor.js';
 import { Fleet, describeAvailable } from './agents/fleet.js';
+import { BUILT_IN_AGENT_ROLES, builtInAgentRole, projectRoles, type AgentRoleId } from './agents/catalog.js';
 import {
   customRecipe,
   findOnPath,
@@ -87,6 +88,7 @@ import {
   type FleetSnapshot,
   type FleetViewState,
   type LaunchField,
+  type LauncherOption,
   type LauncherState,
   type SavedAgentsState,
 } from './fleetview.js';
@@ -698,8 +700,9 @@ function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit:
 }
 
 const HELP: ReadonlyArray<readonly [string, string]> = Object.freeze([
-  ['n', 'launch an agent: your saved ones, or a new one'],
-  ['N', 'launch one without the saved list'],
+  ['P', 'start a project: brief -> orchestrator -> default fleet'],
+  ['n', 'add an Avise role or custom agent'],
+  ['s', 'open saved provider setups from the agent menu'],
   ['1 - 9', 'open that agent'],
   ['Tab', 'next agent'],
   ['i / Enter', 'send it a prompt'],
@@ -768,6 +771,7 @@ function footer(u: Ui, state: WatchViewState): string[] {
       ]
     : [
         `${u.bold('n')}${u.muted(' new agent')}`,
+        `${u.bold('P')}${u.muted(' new project')}`,
         `${u.bold('i')}${u.muted(' prompt')}`,
         `${u.bold('1-9')}${u.muted(' open')}`,
         `${u.bold(sel)}${u.muted(' select')}`,
@@ -1127,6 +1131,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     model?: string | null;
     saveAs?: string;
     fromSetupId?: string;
+    roleId?: AgentRoleId;
   }): string | null => {
     let recipe: Recipe | null = null;
     let bin: string | null = null;
@@ -1166,13 +1171,14 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       );
     }
 
+    const role = req.roleId === undefined ? null : builtInAgentRole(req.roleId);
     const result = fleet.spawn({
       recipe,
       bin,
       trust: req.trust,
       auth: req.auth ?? 'inherit',
       model: req.model ?? null,
-      prompt: req.prompt,
+      prompt: role === null ? req.prompt : `${role.prompt}\n\nProject brief / task:\n${req.prompt}`,
     });
     if (!result.ok) return result.error;
     const session = result.session;
@@ -1185,7 +1191,8 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     try {
       ledger.appendEvent(session.name, 'process.started', {
         handle: session.handle,
-        agent: recipe.label,
+        agent: role?.label ?? recipe.label,
+        role: role?.id ?? null,
         trust: req.trust,
         model: req.model ?? null,
         cwd,
@@ -1276,6 +1283,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
 
   /** Which saved setup the list has selected; the last row is "new agent". */
   let savedCursor = 0;
+  let launcherMode: 'agent' | 'project' = 'agent';
 
   /**
    * What the launcher offers, with "a command of your own" last.
@@ -1285,10 +1293,20 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
    * prompt on stdin can be driven from this view, and an agent avise has no
    * recipe for is still an agent.
    */
-  const launchOptions = [
+  const provider = available[0] ?? null;
+  const launchOptions: LauncherOption[] = [
+    ...BUILT_IN_AGENT_ROLES.map((role) => ({
+      id: role.id,
+      label: role.label,
+      fidelity: role.description,
+      custom: false,
+      canUseSubscription: provider !== null && provider.recipe.subscriptionLogin !== null,
+      modelHints: provider?.recipe.modelHints ?? ([] as readonly string[]),
+      roleId: role.id,
+    })),
     ...available.map((a) => ({
-      id: a.recipe.id,
-      label: a.recipe.label,
+      id: `provider:${a.recipe.id}`,
+      label: `Custom · ${a.recipe.label}`,
       fidelity: a.recipe.fidelity,
       custom: false,
       canUseSubscription: a.recipe.subscriptionLogin !== null,
@@ -1322,7 +1340,9 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     if (option.custom) {
       return 'avise does not know which variables override a custom command\'s login, so it changes nothing. Unset them yourself.';
     }
-    const recipe = recipeById(option.id);
+    const recipe = option.roleId !== undefined
+      ? (provider?.recipe ?? null)
+      : recipeById(option.id.replace(/^provider:/, ''));
     if (recipe === null) return null;
     if (launchAuth === 'subscription') {
       const login = recipe.subscriptionLogin;
@@ -1396,6 +1416,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           authNote: authNoteFor(),
           saved: profiles.length,
           hint,
+          mode: launcherMode,
         },
       };
     }
@@ -1468,7 +1489,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
    * prompt at a repository that has moved on is how an agent confidently
    * undoes work, and no keystroke should be one Enter away from it.
    */
-  const openLauncher = (from: AgentProfile | null = null): void => {
+  const openLauncher = (from: AgentProfile | null = null, mode: 'agent' | 'project' = 'agent'): void => {
     editor.clear();
     modelEditor.clear();
     commandEditor.clear();
@@ -1477,13 +1498,14 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     launchTrust = 'edits';
     launchAuth = 'inherit';
     launchField = 'prompt';
+    launcherMode = mode;
 
     if (from !== null) {
       if (from.command !== null) {
         launchRecipe = launchOptions.findIndex((o) => o.custom);
         commandEditor.set(from.command);
       } else {
-        const at = launchOptions.findIndex((o) => !o.custom && o.id === from.recipeId);
+        const at = launchOptions.findIndex((o) => !o.custom && o.id === `provider:${from.recipeId}`);
         if (at >= 0) launchRecipe = at;
         if (from.model !== null) modelEditor.set(from.model);
       }
@@ -1502,6 +1524,32 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     composeTarget = null;
     syncOverlays();
     dirty = true;
+  };
+
+  const startProject = (brief: string): string | null => {
+    if (provider === null) return hint ?? 'Install Codex, Claude Code, or another supported agent CLI first.';
+    const lower = brief.toLowerCase();
+    const roles = projectRoles({
+      frontend: /frontend|website|web app|ui|design|landing page|react|next\.js/.test(lower),
+      backend: /backend|api|server|database|auth|payments|queue/.test(lower),
+    });
+    ledger.setMission({
+      goal: brief,
+      constraints: ['All implementation changes must be declared and claimed through Avise.'],
+      nonGoals: ['Unrelated refactors and unapproved production changes.'],
+      author: 'orchestrator',
+    });
+    for (const role of roles) {
+      const err = launch({
+        recipeId: provider.recipe.id,
+        roleId: role.id,
+        prompt: brief,
+        trust: role.defaultTrust,
+        auth: launchAuth,
+      });
+      if (err !== null) return `${role.label}: ${err}`;
+    }
+    return null;
   };
 
   const closeLauncher = (): void => {
@@ -1805,8 +1853,29 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           return;
         }
         const model = modelEditor.value.trim();
+        if (launcherMode === 'project') {
+          const projectError = startProject(prompt);
+          if (projectError !== null) {
+            flash(projectError, 'error');
+            syncOverlays();
+            dirty = true;
+            return;
+          }
+          editor.commit();
+          closeLauncher();
+          focusAgent(0, true);
+          flash(`Project started with ${projectRoles({
+            frontend: /frontend|website|web app|ui|design|landing page|react|next\.js/i.test(prompt),
+            backend: /backend|api|server|database|auth|payments|queue/i.test(prompt),
+          }).length} coordinated roles.`, 'ok');
+          return;
+        }
+
         const err = launch({
-          ...(option.custom ? { command } : { recipeId: option.id }),
+          ...(option.custom
+            ? { command }
+            : { recipeId: option.roleId !== undefined ? provider?.recipe.id : option.id.replace(/^provider:/, '') }),
+          ...(option.roleId !== undefined ? { roleId: option.roleId } : {}),
           prompt,
           trust: launchTrust,
           auth: launchAuth,
@@ -1827,7 +1896,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           const failed = persistProfiles(
             rememberProfile(profiles, {
               name: saveName,
-              recipeId: option.custom ? null : option.id,
+              recipeId: option.custom ? null : (option.roleId === undefined ? option.id.replace(/^provider:/, '') : provider?.recipe.id ?? null),
               command: option.custom ? command : null,
               model: model === '' ? null : model,
               trust: launchTrust,
@@ -1930,15 +1999,15 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       return;
     }
     if (k.name === 'char' && k.ch === 'n') {
-      // The saved list when there is one, the form when there is not. One
-      // key either way: "launch an agent" is one intention, and making the
-      // user remember which of two keys their own history has earned is a
-      // tax on the feature that was supposed to save them time.
-      openSavedAgents();
+      openLauncher();
       return;
     }
     if (k.name === 'char' && k.ch === 'N') {
-      openLauncher();
+      openSavedAgents();
+      return;
+    }
+    if (k.name === 'char' && k.ch === 'P') {
+      openLauncher(null, 'project');
       return;
     }
     if (k.name === 'char' && (k.ch === 'i' || k.ch === 'c')) {
@@ -2060,6 +2129,10 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     }
 
     // 8. Everything else.
+    if (k.name === 'char' && k.ch === 'P') {
+      openLauncher(null, 'project');
+      return;
+    }
     if (k.name === 'char' && k.ch === 'p') {
       state = { ...state, showPets: !state.showPets };
       dirty = true;
