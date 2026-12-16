@@ -121,8 +121,13 @@ test('each trust level maps to a real permission setting', () => {
     return plan.argv[plan.argv.indexOf('--sandbox') + 1] as string;
   };
   assert.equal(sandbox('read'), 'read-only');
-  assert.equal(sandbox('edits'), 'workspace-write');
-  assert.equal(sandbox('all'), 'danger-full-access');
+  // Codex rejects --approve-for-me together with --sandbox, so the edits
+  // recipe uses the approval flag and intentionally has no sandbox value.
+  const edits = CODEX_RECIPE.plan('codex', req({ trust: 'edits' }));
+  assert.ok(edits.argv.includes('--approve-for-me'));
+  assert.equal(edits.argv.includes('--sandbox'), false);
+  const all = CODEX_RECIPE.plan('codex', req({ trust: 'all' }));
+  assert.ok(all.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
 });
 
 test('read is never the level that can write', () => {
