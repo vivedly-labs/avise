@@ -6,7 +6,14 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import type { Agent, GrantResult, Intent } from '@avise/ledger';
+import type {
+  Agent,
+  AgentBoundary,
+  AgentRequestRow,
+  GrantResult,
+  Intent,
+  MessageRow,
+} from '@avise/ledger';
 
 /**
  * The seam between the avise tools and whatever stores the ledger.
@@ -59,6 +66,8 @@ export interface LedgerBackend {
   }): Promise<Agent>;
   touchAgent(agentId: string): Promise<void>;
   getAgent(agentId: string): Promise<Agent | null>;
+  /** Registrations under one name, newest first. For addressing a message. */
+  agentsByName(name: string): Promise<Agent[]>;
 
   /**
    * Issues this agent's bearer token and returns the plaintext, once.
@@ -149,6 +158,44 @@ export interface LedgerBackend {
     author?: string;
   }): Promise<Decision>;
   getMission(): Promise<Mission | null>;
+
+  // --- the agent network
+  //
+  // Messaging, boundaries and fleet requests sit behind the same seam as
+  // everything else, for the same reason: a backend that is reached over a
+  // network has to be able to carry them, and a tool that reached past the
+  // seam for one of them would work locally and fail there.
+
+  sendMessage(input: {
+    fromAgentId: string;
+    toAgentId?: string | null;
+    kind?: MessageRow['kind'];
+    subject: string;
+    body: string;
+    threadId?: string;
+  }): Promise<MessageRow>;
+  undeliveredFor(agentId: string): Promise<MessageRow[]>;
+  messages(sinceMs?: number, limit?: number): Promise<MessageRow[]>;
+  markDelivered(messageId: string, toAgentId: string): Promise<void>;
+
+  setBoundary(input: {
+    agentId: string;
+    role?: string | null;
+    summary: string;
+    allow?: readonly string[];
+    deny?: readonly string[];
+    actions?: readonly string[];
+    source: AgentBoundary['source'];
+  }): Promise<AgentBoundary>;
+  getBoundary(agentId: string): Promise<AgentBoundary | null>;
+
+  requestAgent(input: {
+    requestedBy: string;
+    role: string;
+    reason: string;
+    prompt: string;
+  }): Promise<AgentRequestRow>;
+  pendingAgentRequests(): Promise<AgentRequestRow[]>;
 
   // --- audit
   appendEvent(actor: string, type: string, payload: unknown): Promise<number>;

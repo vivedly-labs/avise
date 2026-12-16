@@ -6,7 +6,16 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import { openLedger, type Agent, type GrantResult, type Intent, type Ledger } from '@avise/ledger';
+import {
+  openLedger,
+  type Agent,
+  type AgentBoundary,
+  type AgentRequestRow,
+  type GrantResult,
+  type Intent,
+  type Ledger,
+  type MessageRow,
+} from '@avise/ledger';
 import { hashToken, newToken } from '../tokens.js';
 import type { LedgerBackend } from './types.js';
 
@@ -61,6 +70,10 @@ export class LocalBackend implements LedgerBackend {
 
   async getAgent(agentId: string): Promise<Agent | null> {
     return this.ledger.getAgent(agentId);
+  }
+
+  async agentsByName(name: string): Promise<Agent[]> {
+    return this.ledger.agentsByName(name);
   }
 
   /**
@@ -184,8 +197,59 @@ export class LocalBackend implements LedgerBackend {
   async getMission(): Promise<Mission | null> {
     return this.ledger.getMission();
   }
+  // --- the agent network
 
-  // --- audit
+  async sendMessage(input: {
+    fromAgentId: string;
+    toAgentId?: string | null;
+    kind?: MessageRow['kind'];
+    subject: string;
+    body: string;
+    threadId?: string;
+  }): Promise<MessageRow> {
+    return this.ledger.sendMessage(input);
+  }
+
+  async undeliveredFor(agentId: string): Promise<MessageRow[]> {
+    return this.ledger.undeliveredFor(agentId);
+  }
+
+  async messages(sinceMs = 0, limit = 500): Promise<MessageRow[]> {
+    return this.ledger.messages(sinceMs, limit);
+  }
+
+  async markDelivered(messageId: string, toAgentId: string): Promise<void> {
+    this.ledger.markDelivered(messageId, toAgentId);
+  }
+
+  async setBoundary(input: {
+    agentId: string;
+    role?: string | null;
+    summary: string;
+    allow?: readonly string[];
+    deny?: readonly string[];
+    actions?: readonly string[];
+    source: AgentBoundary['source'];
+  }): Promise<AgentBoundary> {
+    return this.ledger.setBoundary(input);
+  }
+
+  async getBoundary(agentId: string): Promise<AgentBoundary | null> {
+    return this.ledger.getBoundary(agentId);
+  }
+
+  async requestAgent(input: {
+    requestedBy: string;
+    role: string;
+    reason: string;
+    prompt: string;
+  }): Promise<AgentRequestRow> {
+    return this.ledger.requestAgent(input);
+  }
+
+  async pendingAgentRequests(): Promise<AgentRequestRow[]> {
+    return this.ledger.pendingAgentRequests();
+  }
 
   async appendEvent(actor: string, type: string, payload: unknown): Promise<number> {
     return this.ledger.appendEvent(actor, type, payload);

@@ -112,7 +112,7 @@ test('ledger path resolution follows flag, then env, then git root', () => {
   }
 });
 
-test('exactly the eight referee operations are reachable by name', () => {
+test('exactly the thirteen referee operations are reachable by name', () => {
   // The MCP tool schemas used to carry this list, and the assertions that went
   // with them -- description length, `additionalProperties: false` -- were
   // about how one client was told to call avise. The list itself is not: an
@@ -127,6 +127,11 @@ test('exactly the eight referee operations are reachable by name', () => {
     'announce_done',
     'set_mission',
     'get_mission',
+    'declare_boundary',
+    'get_boundary',
+    'send_message',
+    'read_messages',
+    'request_agent',
   ]);
 });
 
