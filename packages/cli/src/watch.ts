@@ -56,6 +56,17 @@ import {
   type BuiltInAgentRole,
 } from './agents/catalog.js';
 import {
+  EMPTY_LOGS,
+  EVENT_FACE,
+  logsPanel,
+  maxLogScroll,
+  nextTab,
+  LOG_TABS,
+  type LogsData,
+  type LogsState,
+  type LogTabId,
+} from './logsview.js';
+import {
   autosavePath,
   captureScene,
   defaultScenePath,
@@ -119,6 +130,15 @@ export interface WatchSnapshot {
   readonly events: readonly EventRow[];
   /** Per-agent timestamp of the last `intent.done`, for the "done" mood. */
   readonly lastDoneAt: ReadonlyMap<string, number>;
+  /**
+   * The rows behind the logs panel: messages, hires, boundaries.
+   *
+   * Optional, and absent means empty rather than missing: a still frame, a
+   * test fixture and an older caller all built a snapshot before this
+   * existed, and none of them is wrong to leave it out. The panel is the
+   * only thing that reads it.
+   */
+  readonly logs?: LogsData;
 }
 
 export interface WatchViewState {
@@ -165,6 +185,14 @@ export interface WatchViewState {
    * would have to guess which keys belong to which.
    */
   readonly savedAgents: SavedAgentsState | null;
+  /**
+   * The logs panel, when it is open, and which of its tabs.
+   *
+   * It holds its own scroll rather than reusing `scroll`: switching to the
+   * logs and back should not move the transcript a reader was in the middle
+   * of, and one shared number cannot remember two places.
+   */
+  readonly logs: LogsState | null;
   /**
    * True once `q` has been pressed with agents still running.
    *
@@ -221,6 +249,7 @@ export function baseState(now: number, patch: Partial<WatchViewState> = {}): Wat
     compose: null,
     launcher: null,
     savedAgents: null,
+    logs: null,
     confirmQuit: false,
     ...patch,
   };
@@ -696,25 +725,6 @@ function conflictsBlock(
   return out;
 }
 
-const EVENT_FACE: Readonly<Record<string, string>> = Object.freeze({
-  'agent.registered': 'joined',
-  'agent.token.issued': 'token',
-  'intent.status': 'status',
-  'intent.declared': 'declared',
-  'claim.granted': 'claimed',
-  'claim.denied': 'DENIED',
-  'claim.released': 'released',
-  'claim.expired': 'expired',
-  'conflict.detected': 'CONFLICT',
-  'conflict.resolved': 'resolved',
-  'decision.added': 'decided',
-  'intent.done': 'done',
-  'mission.set': 'mission',
-  'process.started': 'launched',
-  'process.exited': 'exited',
-  'process.reaped': 'REAPED',
-});
-
 function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit: number): string[] {
   if (limit <= 0) return [];
   const names = new Map(snap.status.agents.map((a) => [a.id, a.name]));
@@ -757,6 +767,7 @@ const HELP: ReadonlyArray<readonly [string, string]> = Object.freeze([
   ['↑ ↓ / j k', 'select a conflict, or scroll'],
   ['a', 'allow the selected conflict'],
   ['d', 'deny the selected conflict'],
+  ['l', 'logs: agent comms, activity, hires, boundaries'],
   ['m', 'the full mission'],
   ['t', 'next theme'],
   ['p', 'pets on / off'],
@@ -808,6 +819,7 @@ function footer(u: Ui, state: WatchViewState): string[] {
         `${u.bold('Esc')}${u.muted(' board')}`,
         `${u.bold(sel)}${u.muted(' scroll')}`,
         `${u.bold('x')}${u.muted(' stop turn')}`,
+        `${u.bold('l')}${u.muted(' logs')}`,
         `${u.bold('Tab')}${u.muted(' next')}`,
         `${u.bold('t')}${u.muted(' theme')}`,
         `${u.bold('q')}${u.muted(' quit')}`,
@@ -820,6 +832,7 @@ function footer(u: Ui, state: WatchViewState): string[] {
         `${u.bold('1-9')}${u.muted(' open')}`,
         `${u.bold(sel)}${u.muted(' select')}`,
         `${u.bold('a')}${u.muted('/')}${u.bold('d')}${u.muted(' arbitrate')}`,
+        `${u.bold('l')}${u.muted(' logs')}`,
         `${u.bold('q')}${u.muted(' quit')}`,
         `${u.bold('m')}${u.muted(' mission')}`,
         `${u.bold('t')}${u.muted(' theme')}`,
@@ -866,6 +879,32 @@ export function frame(
     return fit(
       [...header(u, snap, state), ...pad1(body)],
       footer(u, state),
+      height,
+    );
+  }
+
+  // The logs, before mission and help: it is the only overlay here that
+  // scrolls and holds a selection, so a key pressed while it is open has to
+  // reach its handler rather than the generic "any key closes" path.
+  if (state.logs !== null) {
+    const top = [...header(u, snap, state), ''];
+    const bottom = [
+      u.border(u.g.h.repeat(u.width)),
+      u.cut(
+        `  ${u.bold('<- ->')}${u.muted(' / ')}${u.bold('Tab')}${u.muted(' log')}  ` +
+          `${u.bold(u.caps.unicode ? '↑↓' : 'jk')}${u.muted(' scroll')}  ` +
+          `${u.bold('g')}${u.muted(' newest')}  ` +
+          `${u.bold('l')}${u.muted(' / ')}${u.bold('Esc')}${u.muted(' close')}`,
+        u.width,
+      ),
+    ];
+    // Minus two for the panel's own border rows, which are chrome the body
+    // does not get to write in.
+    const room = Math.max(3, height - top.length - bottom.length - 2);
+    const body = logsPanel(u, snap.logs ?? EMPTY_LOGS, state.logs, state.now, room);
+    return fit(
+      [...top, ...u.panel(body, { title: 'logs', color: u.theme.brand })],
+      bottom,
       height,
     );
   }
@@ -1027,6 +1066,45 @@ export function stillFrame(
   return frame(u, snap, baseState(now, { showPets: false, projectName }), 28, fleet);
 }
 
+/**
+ * The rows the logs panel draws.
+ *
+ * Every read is best-effort. These three tables arrived in schema 3, and a
+ * ledger file written by an older avise is a thing people will genuinely
+ * have on disk tomorrow morning: a view that refuses to open because one
+ * optional panel has nothing to show would be a worse bug than the missing
+ * panel. The panel says "nothing yet", which is also true.
+ *
+ * Messages are filtered by the project roster for the same reason the event
+ * feed is: two watch tabs on one ledger are two projects, and reading the
+ * other project's conversation here would be a surprise at best.
+ */
+function readLogs(
+  ledger: Ledger,
+  status: LedgerStatus,
+  visibleAgentIds?: ReadonlySet<string>,
+): LogsData {
+  const names = new Map(status.agents.map((a) => [a.id, a.name] as const));
+  const mine = (id: string | null): boolean =>
+    id === null || visibleAgentIds === undefined || visibleAgentIds.has(id);
+  const safely = <T,>(read: () => readonly T[]): readonly T[] => {
+    try {
+      return read();
+    } catch {
+      return [];
+    }
+  };
+  return {
+    messages: safely(() => ledger.messages(0, 400)).filter(
+      (m) => mine(m.fromAgentId) && mine(m.toAgentId),
+    ),
+    events: ledger.events(0).filter((e) => mine(e.actor === 'human' ? null : e.actor)).slice(-400),
+    requests: safely(() => ledger.agentRequests()).filter((r) => mine(r.requestedBy)),
+    boundaries: safely(() => ledger.boundaries()).filter((b) => mine(b.agentId)),
+    names,
+  };
+}
+
 function readSnapshot(ledger: Ledger, visibleAgentIds?: ReadonlySet<string>): WatchSnapshot {
   // Expire first: a view that shows a lapsed lease as held is lying, and the
   // expiry sweep is what the tools do on every call anyway.
@@ -1053,7 +1131,7 @@ function readSnapshot(ledger: Ledger, visibleAgentIds?: ReadonlySet<string>): Wa
   for (const e of events) {
     if (e.type === 'intent.done') lastDoneAt.set(e.actor, e.at);
   }
-  return { status, events, lastDoneAt };
+  return { status, events, lastDoneAt, logs: readLogs(ledger, status, visibleAgentIds) };
 }
 
 export interface RunWatchOptions {
@@ -2382,6 +2460,75 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       return;
     }
 
+    // 2b. The logs panel, which has keys of its own.
+    //
+    // Ahead of the generic overlay handler below, because this is the one
+    // overlay where a keystroke means something: closing it on j would make
+    // a scrollable log unscrollable.
+    if (state.logs !== null) {
+      const logs = state.logs;
+      // The same arithmetic the renderer does, so a clamp here and a slice
+      // there agree about where the bottom is.
+      const room = Math.max(3, screen.rows - header(u, snap, state).length - 1 - 2 - 2);
+      const atMost = maxLogScroll(u, snap.logs ?? EMPTY_LOGS, logs, state.now, room);
+      const retab = (tab: LogTabId): void => {
+        // Scroll resets with the tab. Carrying row 60 of the event log into
+        // a comms log with four rows in it lands the reader on an empty
+        // screen and reads as a panel that is broken rather than scrolled.
+        state = { ...state, logs: { tab, scroll: 0 } };
+        dirty = true;
+      };
+      // `q` closes the panel here rather than the view, the way it does in
+      // the saved-agents list: in an overlay it is the key people reach for
+      // to back out, and quitting a fleet by backing out of a log would be
+      // an expensive surprise.
+      if (
+        k.name === 'escape' ||
+        k.name === 'ctrl-c' ||
+        (k.name === 'char' && (k.ch === 'l' || k.ch === 'q'))
+      ) {
+        state = { ...state, logs: null };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'right' || k.name === 'tab') {
+        retab(nextTab(logs.tab, 1));
+        return;
+      }
+      if (k.name === 'left') {
+        retab(nextTab(logs.tab, -1));
+        return;
+      }
+      if (k.name === 'char' && k.ch >= '1' && k.ch <= '4') {
+        retab(LOG_TABS[Number(k.ch) - 1]!.id);
+        return;
+      }
+      if (k.name === 'up' || (k.name === 'char' && k.ch === 'k')) {
+        state = { ...state, logs: { ...logs, scroll: Math.min(atMost, logs.scroll + 1) } };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'down' || (k.name === 'char' && k.ch === 'j')) {
+        state = { ...state, logs: { ...logs, scroll: Math.max(0, logs.scroll - 1) } };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'char' && k.ch === 'g') {
+        state = { ...state, logs: { ...logs, scroll: 0 } };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'char' && k.ch === 'G') {
+        state = { ...state, logs: { ...logs, scroll: atMost } };
+        dirty = true;
+        return;
+      }
+      // Ctrl-S still saves from anywhere, so it falls through. Everything
+      // else is swallowed: a stray letter should not close a log somebody
+      // is reading.
+      if (!(k.name === 'char' && k.ch === 's' && k.ctrl)) return;
+    }
+
     // 3. An overlay panel: any key closes it.
     if (state.showHelp || state.showMission) {
       state = { ...state, showHelp: false, showMission: false };
@@ -2436,6 +2583,15 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     }
     if (k.name === 'tab') {
       focusAgent(state.focus < 0 ? 0 : state.focus + 1, state.pane === 'agent');
+      return;
+    }
+    // Logs, from the board and from a transcript both. Reading an agent's
+    // output is exactly when you want to know what it was told by another
+    // agent, so needing to go back to the board first would be a step in
+    // the wrong direction.
+    if (k.name === 'char' && k.ch === 'l') {
+      state = { ...state, logs: { tab: 'comms', scroll: 0 } };
+      dirty = true;
       return;
     }
     if (k.name === 'char' && k.ch === 'n') {
