@@ -491,6 +491,44 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
     },
   );
 
+  test(
+    name('query_scope records that the lookup happened, and nothing about its answer'),
+    async () => {
+      const h = await setup();
+      try {
+        await agentAHolds(h.as(h.a), h.a);
+        const before = (await h.ledger.events(0)).length;
+        await h.as(h.b).queryScope({ scope: 'symbol:PaymentService', agent_id: h.b });
+
+        const added = (await h.ledger.events(0)).slice(before);
+        const queried = added.filter((e) => e.type === 'scope.queried');
+        assert.equal(queried.length, 1, 'exactly one audit line per lookup');
+        assert.equal(queried[0]!.actor, h.b, 'credited to the agent that asked');
+        assert.deepEqual(
+          queried[0]!.payload,
+          { normKey: 'symbol:PaymentService' },
+          'the scope key and nothing else: no holder, no intent, no verdict',
+        );
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  test(
+    name('query_scope still answers an agent that passes no agent_id'),
+    async () => {
+      const h = await setup();
+      try {
+        await agentAHolds(h.as(h.a), h.a);
+        const result = await h.as(h.b).queryScope({ scope: 'symbol:PaymentService' });
+        assert.equal(result.data.holders.length, 1, 'measurement never breaks coordination');
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
   // --------------------------------------------------------- check_conflicts
 
   test(name('check_conflicts is a dry run that records nothing'), async () => {

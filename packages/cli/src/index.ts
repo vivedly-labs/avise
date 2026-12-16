@@ -11,6 +11,19 @@ export {
   type DoctorOptions,
   type GuardOptions,
 } from './commands.js';
+export {
+  BUNDLE_VERSION,
+  EXPORT_NOTICE,
+  metrics,
+  reportFor,
+  scrubModel,
+  toBundle,
+  UNRECOGNIZED_MODEL,
+  type Bundle,
+  type BundleModel,
+  type BundleRate,
+  type MetricsOptions,
+} from './metrics.js';
 export { init, renderInit, serverEntry, type InitOptions, type InitResult } from './init.js';
 export { parseRelayUrl, relayContext, runMcpRelay, type McpRelayOptions } from './mcp.js';
 export {

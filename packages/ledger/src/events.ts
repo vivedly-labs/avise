@@ -17,6 +17,14 @@ export const EVENT_TYPES = [
   'intent.done',
   'intent.status',
   'mission.set',
+
+  // Observations, not state changes. These three are what make per-model
+  // compliance measurable at all: without them the events table records what
+  // the ledger was told, never what an agent actually did next.
+  'write.allowed',
+  'write.blocked',
+  'scope.queried',
+
   // The supervised-process events. `avise run` launches agents itself, so it
   // can record what no agent reports about itself: that it started, that it
   // died, and that avise freed what it was holding. The last is the one that
@@ -25,6 +33,7 @@ export const EVENT_TYPES = [
   'process.started',
   'process.exited',
   'process.reaped',
+
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];

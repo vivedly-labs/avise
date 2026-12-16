@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vivedly-labs/avise/blob/main/docs/leaderboard-bundle.schema.json",
+  "title": "avise coordination leaderboard submission bundle, v1",
+  "description": "What `avise metrics --export` emits. Every object sets additionalProperties:false, so a bundle carrying a field this schema does not name is REJECTED rather than aggregated. That refusal is the mechanical half of the privacy guarantee: it holds even if a submitter's avise build was patched to add a field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "bundle_version",
+    "metrics_schema_version",
+    "tool",
+    "tool_version",
+    "generated_on",
+    "window_hours",
+    "resolution_window_ms",
+    "writes_instrumented",
+    "events_considered",
+    "models"
+  ],
+  "properties": {
+    "bundle_version": { "type": "integer", "const": 1 },
+    "metrics_schema_version": { "type": "integer", "minimum": 1 },
+    "tool": { "type": "string", "const": "avise" },
+    "tool_version": { "type": "string", "pattern": "^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$" },
+    "generated_on": {
+      "description": "UTC date, to the day. Day precision on purpose: a millisecond timestamp is a correlation handle against a public commit log.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "window_hours": { "type": "integer", "minimum": 0 },
+    "resolution_window_ms": { "type": "integer", "minimum": 0 },
+    "writes_instrumented": { "type": "boolean" },
+    "events_considered": { "type": "integer", "minimum": 0 },
+    "models": { "type": "array", "items": { "$ref": "#/$defs/model" } }
+  },
+  "$defs": {
+    "rate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["numerator", "denominator", "rate"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 0 },
+        "denominator": { "type": "integer", "minimum": 0 },
+        "rate": {
+          "description": "null when the denominator is 0. Never 0 and never 1 for an unmeasured model.",
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "agents",
+        "declaration_rate",
+        "honor_rate",
+        "drift_rate",
+        "writes",
+        "claims",
+        "blocks"
+      ],
+      "properties": {
+        "model": {
+          "description": "The only free-text field in the bundle, and therefore constrained: letters, digits, dot, underscore, plus, hyphen. No slashes, no spaces, no colons. avise replaces anything else with `unrecognized-model` before it reaches here.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+-]{1,64}$"
+        },
+        "agents": { "type": "integer", "minimum": 0 },
+        "declaration_rate": { "$ref": "#/$defs/rate" },
+        "honor_rate": { "$ref": "#/$defs/rate" },
+        "drift_rate": { "$ref": "#/$defs/rate" },
+        "writes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["observed", "allowed", "blocked", "declared", "covered"],
+          "properties": {
+            "observed": { "type": "integer", "minimum": 0 },
+            "allowed": { "type": "integer", "minimum": 0 },
+            "blocked": { "type": "integer", "minimum": 0 },
+            "declared": { "type": "integer", "minimum": 0 },
+            "covered": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "claims": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["granted", "denied", "with_writes", "honored"],
+          "properties": {
+            "granted": { "type": "integer", "minimum": 0 },
+            "denied": { "type": "integer", "minimum": 0 },
+            "with_writes": { "type": "integer", "minimum": 0 },
+            "honored": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "blocks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "resolved",
+            "by_resolution",
+            "mean_time_to_resolution_ms",
+            "median_time_to_resolution_ms"
+          ],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "resolved": { "type": "integer", "minimum": 0 },
+            "by_resolution": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "queried_holder",
+                "redeclared_narrower",
+                "redeclared_same",
+                "moved_on",
+                "overrode",
+                "waited_and_claimed",
+                "none"
+              ],
+              "properties": {
+                "queried_holder": { "type": "integer", "minimum": 0 },
+                "redeclared_narrower": { "type": "integer", "minimum": 0 },
+                "redeclared_same": { "type": "integer", "minimum": 0 },
+                "moved_on": { "type": "integer", "minimum": 0 },
+                "overrode": { "type": "integer", "minimum": 0 },
+                "waited_and_claimed": { "type": "integer", "minimum": 0 },
+                "none": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "mean_time_to_resolution_ms": { "type": ["number", "null"], "minimum": 0 },
+            "median_time_to_resolution_ms": { "type": ["number", "null"], "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

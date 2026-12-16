@@ -133,9 +133,20 @@ test('exactly the eight documented tools are exposed, each with a usable descrip
     assert.equal(spec.inputSchema.additionalProperties, false);
   }
 
-  // The read-only tools are the two that must never write.
+  // The read-only tools are the ones that must never write.
+  //
+  // query_scope is deliberately NOT among them any more: it appends one audit
+  // line recording that a scope was looked up, which is what lets the
+  // coordination metrics tell an investigated block from an ignored one. The
+  // annotation is a promise a client shows a user, so it follows the
+  // behaviour rather than the intent.
   assert.deepEqual(
     TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
-    ['query_scope', 'check_conflicts', 'get_mission'],
+    ['check_conflicts', 'get_mission'],
+  );
+  assert.equal(
+    TOOL_SPECS.find((t) => t.name === 'query_scope')?.readOnly,
+    false,
+    'query_scope records that a lookup happened, so it cannot claim to be read-only',
   );
 });

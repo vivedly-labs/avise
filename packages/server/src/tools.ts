@@ -517,9 +517,27 @@ export class AviseTools {
     }
   }
 
-  async queryScope(input: { scope: string }): Promise<ToolResult<QueryScopeResult>> {
+  async queryScope(
+    input: { scope: string; agent_id?: string },
+  ): Promise<ToolResult<QueryScopeResult>> {
     const { normKey } = this.#scopeKeyOf(input.scope);
     const now = await this.ledger.now();
+
+    // Records *that* a lookup happened, never a verdict: no claim and no
+    // intent changes here. It is the only signal that distinguishes a block
+    // an agent investigated from a block it ignored, which is the difference
+    // the coordination metrics exist to measure. An agent that passes no
+    // agent_id is recorded as `unknown` rather than refused — measurement
+    // must never break coordination.
+    const asker = (input.agent_id ?? '').trim();
+    try {
+      await this.ledger.appendEvent(asker === '' ? 'unknown' : asker, 'scope.queried', {
+        normKey,
+      });
+    } catch {
+      // A lookup that cannot be recorded is still a lookup. Answer it.
+    }
+
     const holderRows = await this.ledger.scopeHolders(normKey, now);
     const holders = holderRows.map((h: HeldScope) => ({
       agent: h.agentName ?? h.agentId,
