@@ -27,6 +27,18 @@ export { serveHttp, serveStdio, type HttpServerOptions } from './mcp.js';
 export { DEFAULT_POLICY, loadPolicy, parsePolicyToml, type Policy } from './policy.js';
 
 export {
+  BOUNDARY_ACTIONS,
+  checkAction,
+  checkScope,
+  checkScopes,
+  isNarrowing,
+  isWrite,
+  patternCovers,
+  type BoundaryAction,
+  type BoundaryVerdict,
+} from './boundary.js';
+
+export {
   ensureDbDir,
   findGitRoot,
   gitRootViaGit,

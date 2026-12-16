@@ -42,6 +42,12 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = Object.freeze({
   announce_done: Object.freeze(['agent_id', 'intent_id', 'changeset_summary']),
   set_mission: Object.freeze(['goal']),
   get_mission: Object.freeze([]),
+  // The supervised network.
+  declare_boundary: Object.freeze(['agent_id', 'summary']),
+  get_boundary: Object.freeze(['agent_id']),
+  send_message: Object.freeze(['agent_id', 'subject', 'body']),
+  read_messages: Object.freeze(['agent_id']),
+  request_agent: Object.freeze(['agent_id', 'role', 'reason', 'prompt']),
 });
 
 export function toolNames(): string[] {
@@ -104,6 +110,16 @@ export async function dispatch(
       return tools.setMission(a as never);
     case 'get_mission':
       return tools.getMission();
+    case 'declare_boundary':
+      return tools.declareBoundary(a as never);
+    case 'get_boundary':
+      return tools.getBoundary(a as never);
+    case 'send_message':
+      return tools.sendMessage(a as never);
+    case 'read_messages':
+      return tools.readMessages(a as never);
+    case 'request_agent':
+      return tools.requestAgent(a as never);
     default:
       throw new ToolError(
         `unknown tool "${name}"`,
