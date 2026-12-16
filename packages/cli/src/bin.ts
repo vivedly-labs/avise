@@ -9,6 +9,7 @@ import { ui } from './ui/index.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
+import { BUILT_IN_SKILLS } from './agents/skills.js';
 import {
   AUTH_MODES,
   describeAuth,
@@ -29,7 +30,7 @@ import {
 } from './agents/profiles.js';
 import { setups } from './setups.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -40,6 +41,7 @@ Usage:
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
   avise agents                               agent CLIs on PATH, and your saved setups
+  avise skills                               list built-in skills and trust requirements
   avise setups [list]                        list, inspect, rename or remove saved setups
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
@@ -73,6 +75,8 @@ Options:
                                 account. An ANTHROPIC_API_KEY left in a shell
                                 profile otherwise wins silently, and is billed.
   --model <m>   the model to pass the agent, if it takes one.
+  --project-name <name>  label this watch tab and its project state.
+  --project-page          open directly into the new-project brief screen.
   --save-as <n> remember this launch as a reusable setup called <n>: the agent,
                 the model, the trust level and the credential, but never the
                 prompt. "avise agents" lists them; --as launches one.
@@ -174,6 +178,8 @@ try {
       trust: { type: 'string' },
       auth: { type: 'string' },
       model: { type: 'string' },
+      'project-name': { type: 'string' },
+      'project-page': { type: 'boolean', default: false },
       port: { type: 'string' },
       host: { type: 'string' },
       http: { type: 'boolean', default: false },
@@ -354,6 +360,21 @@ switch (command) {
     break;
   }
 
+  case 'skills': {
+    if (values.json === true) {
+      process.stdout.write(`${JSON.stringify(BUILT_IN_SKILLS, null, 2)}\n`);
+      process.exit(0);
+    }
+    const out = ['avise built-in skills:'];
+    for (const skill of BUILT_IN_SKILLS) {
+      out.push(`  ${skill.id.padEnd(24)} ${skill.label} · requires ${skill.requiredTrust}`);
+      out.push(`                           ${skill.description}`);
+    }
+    process.stdout.write(`${out.join('\n')}\n`);
+    process.exit(0);
+    break;
+  }
+
   case 'setups': {
     const paths = resolvePaths({ ...dbOpt });
     const result = setups(positionals.slice(1), {
@@ -489,7 +510,10 @@ switch (command) {
         ledger: watchLedger,
         cwd: paths.repoRoot,
         mcpConfig,
+        ...(paths.dbPath === ':memory:' ? {} : { projectRosterPath: `${paths.dbPath}.agents.json` }),
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
+        ...(values['project-name'] !== undefined ? { projectName: values['project-name'] } : {}),
+        ...(values['project-page'] === true ? { projectPage: true } : {}),
         ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
         ...(command === 'run'
           ? {
@@ -688,6 +712,7 @@ switch (command) {
 function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {
   ensureDbDir(paths.dbPath);
   const configPath = join(paths.aviseDir, 'mcp.json');
+  const dbArgument = relative(paths.repoRoot, paths.dbPath) || paths.dbPath;
   const config = {
     mcpServers: {
       avise: {
@@ -696,7 +721,7 @@ function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {
         // The installed package's argv[1] is under npm's global directory;
         // the ledger remains relative so non-ASCII repository paths are safe.
         command: process.execPath,
-        args: [process.argv[1] ?? 'avise', 'mcp', '--db', '.avise/ledger.db'],
+        args: [process.argv[1] ?? 'avise', 'mcp', '--db', dbArgument],
       },
     },
   };

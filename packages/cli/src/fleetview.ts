@@ -31,6 +31,7 @@ import {
   type Auth,
   type Trust,
 } from './agents/recipes.js';
+import type { AgentRoleId } from './agents/catalog.js';
 
 /** One agent, flattened for drawing. */
 export interface AgentCard {
@@ -391,7 +392,14 @@ export function agentPaneHeader(u: Ui, card: AgentCard, state: FleetViewState): 
  * field, and an index would quietly land on the wrong one the moment it
  * does.
  */
-export type LaunchField = 'agent' | 'model' | 'command' | 'trust' | 'auth' | 'prompt' | 'save';
+export type LaunchField = 'agent' | 'provider' | 'model' | 'command' | 'trust' | 'auth' | 'prompt' | 'save';
+
+export interface LauncherProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly modelHints: readonly string[];
+  readonly canUseSubscription: boolean;
+}
 
 export interface LauncherOption {
   readonly id: string;
@@ -409,11 +417,15 @@ export interface LauncherOption {
    */
   readonly canUseSubscription: boolean;
   readonly modelHints: readonly string[];
+  /** Built-in Avise role, when this is a role option rather than a provider. */
+  readonly roleId?: AgentRoleId;
 }
 
 export interface LauncherState {
   readonly options: readonly LauncherOption[];
   readonly selected: number;
+  readonly providers?: readonly LauncherProvider[];
+  readonly providerSelected?: number;
   /** Which field has the keyboard. */
   readonly field: LaunchField;
   readonly trust: Trust;
@@ -434,6 +446,8 @@ export interface LauncherState {
   /** How many saved setups there are, for the line that points at them. */
   readonly saved: number;
   readonly hint: string | null;
+  /** Agent menu or project bootstrap flow. */
+  readonly mode?: 'agent' | 'project';
 }
 
 /**
@@ -446,10 +460,19 @@ export interface LauncherState {
 export function launchFields(state: {
   readonly options: readonly LauncherOption[];
   readonly selected: number;
+  readonly providers?: readonly LauncherProvider[];
 }): readonly LaunchField[] {
   const option = state.options[state.selected];
   const second: LaunchField = option?.custom === true ? 'command' : 'model';
-  return ['agent', second, 'trust', 'auth', 'prompt', 'save'];
+  return [
+    'agent',
+    ...(state.providers !== undefined && state.providers.length > 0 ? (['provider'] as const) : []),
+    second,
+    'trust',
+    'auth',
+    'prompt',
+    'save',
+  ];
 }
 
 /** A label-and-value row, with the label marked when the field has the keyboard. */
@@ -512,15 +535,23 @@ function under(
  */
 export function launcherPanel(u: Ui, state: LauncherState): string[] {
   const body: string[] = [];
+  const project = state.mode === 'project';
+  if (project) {
+    body.push(u.cut(`    ${u.bold('Describe what you want to build.')}`, u.width));
+    body.push(...under(u, 'Avise will set the mission and start the orchestrator, idea, planning, and relevant coding roles.'));
+    body.push('');
+  }
 
   if (state.options.length === 0) {
     body.push(u.warn('No agent CLI was found on PATH.'));
     body.push('');
     for (const l of wrap(state.hint ?? '', u.width - 8)) body.push(u.muted(l));
-    return u.panel(body, { title: 'launch an agent', color: u.theme.warn });
+    return u.panel(body, { title: project ? 'start a project' : 'add an agent', color: u.theme.warn });
   }
 
   const option = state.options[Math.max(0, Math.min(state.options.length - 1, state.selected))];
+  const providers = state.providers ?? [];
+  const providerSelected = Math.max(0, Math.min(providers.length - 1, state.providerSelected ?? 0));
   const fields = launchFields(state);
   const on = (f: LaunchField): boolean => state.field === f;
   const valueWidth = Math.max(12, u.width - 20);
@@ -549,6 +580,20 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
     ),
   );
   body.push(...under(u, option?.fidelity ?? ''));
+
+  if (providers.length > 0) {
+    body.push(
+      fieldRow(
+        u,
+        'provider',
+        on('provider'),
+        segments(u, providers.map((p) => p.label), providerSelected, () => u.theme.brand),
+      ),
+    );
+    body.push(...under(u, 'Choose which installed AI provider runs this role. Roles do not silently default to Claude.'));
+  } else {
+    body.push(...under(u, 'No supported provider was detected on PATH. Install Claude Code, Codex, or another supported provider.'));
+  }
 
   // ------------------------------------------------- model, or the command
   if (option?.custom === true) {
@@ -626,7 +671,7 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
   body.push(
     fieldRow(u, 'prompt', on('prompt'), fieldLine(u, state.prompt, valueWidth, {
       focused: on('prompt'),
-      placeholder: 'what should it do?',
+      placeholder: project ? 'what are you trying to build?' : 'what should it do?',
     })),
   );
 
@@ -655,7 +700,7 @@ export function launcherPanel(u: Ui, state: LauncherState): string[] {
   // fails the type check rather than becoming a Tab stop onto nothing.
   void fields;
 
-  return u.panel(body, { title: 'launch an agent', color: u.theme.brand });
+  return u.panel(body, { title: project ? 'start a project' : 'add an agent', color: u.theme.brand });
 }
 
 // ------------------------------------------------------------ saved setups
@@ -847,6 +892,9 @@ export function emptyFleet(u: Ui, elapsed: number, available: number): string[] 
     ),
   );
   if (available > 0) {
+    out.push(
+      u.cut(`    ${u.bold('P')}${u.muted(' starts a project: brief -> orchestrator -> default fleet.')}`, u.width),
+    );
     out.push(
       u.cut(`    ${u.bold('n')}${u.muted(' launches one here, with a prompt and a trust level.')}`, u.width),
     );
