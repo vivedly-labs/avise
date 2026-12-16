@@ -1,6 +1,8 @@
 export {
+  AVISE_INTENT_TRAILER,
   CLAUDE_GUARD_SHIM,
   CLAUDE_HOOK_MATCHER,
   PRE_COMMIT_HOOK,
+  PREPARE_COMMIT_MSG_HOOK,
   claudeHookEntry,
 } from './templates.js';
