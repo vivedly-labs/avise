@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { requireArgs, toolNames } from './dispatch.js';
+import { TOOL_SPECS } from './descriptions.js';
+import { toolNames } from './dispatch.js';
 import { DEFAULT_POLICY, loadPolicy, parsePolicyToml } from './policy.js';
 import { resolvePaths } from './paths.js';
 
@@ -112,13 +113,13 @@ test('ledger path resolution follows flag, then env, then git root', () => {
   }
 });
 
-test('exactly the thirteen referee operations are reachable by name', () => {
-  // The MCP tool schemas used to carry this list, and the assertions that went
-  // with them -- description length, `additionalProperties: false` -- were
-  // about how one client was told to call avise. The list itself is not: an
-  // operation that stops being reachable by name is unreachable, whatever
-  // transport is in front of it.
-  assert.deepEqual(toolNames(), [
+test('the thirteen referee operations are reachable by name and advertised to clients', () => {
+  // Two lists used to be asserted separately: the operations `dispatch` can
+  // reach by name, and the tools `tools/list` advertises. Asserting them
+  // against each other instead is what catches the failure that actually
+  // happens -- an operation added to one and not the other, which is reachable
+  // but undiscoverable, or advertised but not callable.
+  const operations = [
     'register_agent',
     'declare_intent',
     'claim_scope',
@@ -132,21 +133,20 @@ test('exactly the thirteen referee operations are reachable by name', () => {
     'send_message',
     'read_messages',
     'request_agent',
-  ]);
-});
+  ];
+  assert.deepEqual(toolNames(), operations);
+  assert.deepEqual([...TOOL_SPECS.map((t) => t.name)].sort(), [...operations].sort());
 
-test('every operation states which arguments it cannot proceed without', () => {
-  // A missing required argument used to reach SQLite as `undefined`, where the
-  // bind was rejected and the caller was told "This is an avise bug" over a
-  // field they had simply not sent.
-  for (const name of toolNames()) {
-    if (name === 'get_mission') continue;
-    assert.throws(
-      () => requireArgs(name, {}),
-      /missing required argument/,
-      `${name} accepts an empty call`,
-    );
+  for (const spec of TOOL_SPECS) {
+    assert.ok(spec.description.length > 120, `${spec.name} needs a description an agent can act on`);
+    assert.equal(spec.inputSchema.type, 'object');
+    assert.equal(spec.inputSchema.additionalProperties, false);
   }
-  // `get_mission` genuinely takes nothing, and must not be made to demand it.
-  assert.doesNotThrow(() => requireArgs('get_mission', {}));
+
+  // The tools that must never write. read_messages is deliberately absent:
+  // reading your mail marks it delivered, so it writes.
+  assert.deepEqual(
+    TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
+    ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary'],
+  );
 });

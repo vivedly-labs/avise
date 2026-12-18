@@ -2,7 +2,7 @@ import type { Ledger } from '@avise/ledger';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Policy } from './policy.js';
-import { dispatch } from './dispatch.js';
+import { callTool } from './server.js';
 import { AviseTools, ToolError } from './tools.js';
 
 /**
@@ -48,34 +48,10 @@ export interface SuiteHarness {
 export type SuiteFactory = (over?: Partial<Policy>) => Promise<SuiteHarness>;
 
 /** Narrows an MCP content block to its text, so assertions stay readable. */
-/**
- * Drive a referee operation by name and normalise the two outcomes.
- *
- * This replaces the old `callTool`, which returned MCP's `CallToolResult` and
- * reported failure as `isError` on a successful return. Without the protocol a
- * refusal is simply a thrown `ToolError`, so the shape is flattened here and
- * every assertion below is left as it was. The behaviours they protect are not
- * MCP's -- that a refusal is legible, names the field, never reads as an
- * internal fault and never reads as permission to write -- and those outlive
- * whatever carries them.
- */
-async function call(
-  tools: AviseTools,
-  name: string,
-  args: Record<string, unknown> = {},
-): Promise<{ text: string; isError: boolean; data: unknown }> {
-  try {
-    const result = await dispatch(tools, name, args);
-    return { text: result.text, isError: false, data: result.data };
-  } catch (err) {
-    if (err instanceof ToolError) return { text: err.toText(), isError: true, data: undefined };
-    throw err;
-  }
-}
-
-export function textOf(result: { text: string }): string {
-  assert.equal(typeof result.text, 'string', 'every avise tool result must carry text');
-  return result.text;
+export function textOf(result: { content: Array<{ type: string }> }): string {
+  const first = result.content[0] as { type: string; text?: string } | undefined;
+  assert.ok(first && first.type === 'text', 'every avise tool result must carry text');
+  return first.text ?? '';
 }
 
 /** agent_a declares and claims symbol:PaymentService=EXTEND. */
@@ -765,27 +741,28 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
     );
   });
 
-  // --------------------------------------------------------- call shaping
+  // ------------------------------------------------------------- MCP shaping
 
-  test(name('a success carries legible text and the structured result'), async () => {
+  test(name('callTool shapes a success as legible text plus structured content'), async () => {
     const h = await setup();
     try {
-      const result = await call(h.fresh(), 'register_agent', { name: 'agent_c' });
-      assert.equal(result.isError, false);
+      const result = await callTool(h.fresh(), 'register_agent', { name: 'agent_c' });
+      assert.notEqual(result.isError, true);
+      assert.equal(result.content[0]!.type, 'text');
       assert.match(textOf(result), /REGISTERED/);
-      assert.ok((result.data as { agent_id: string }).agent_id);
+      assert.ok((result.structuredContent as { result: { agent_id: string } }).result.agent_id);
     } finally {
       await h.dispose();
     }
   });
 
   test(
-    name('a bad call becomes into a legible refusal, never a bare error code'),
+    name('callTool turns a bad call into a legible refusal, never a bare error code'),
     async () => {
       const h = await setup();
       try {
         const tools = h.as(h.a);
-        const badInput = await call(tools, 'declare_intent', {
+        const badInput = await callTool(tools, 'declare_intent', {
           agent_id: 'nope',
           summary: 'x',
           scopes: ['file:a=MODIFY'],
@@ -795,7 +772,7 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
         assert.match(text, /^ERROR {2}no agent registered/);
         assert.match(text, /Call register_agent first/, 'a refusal always says what to do instead');
 
-        const unknown = await call(tools, 'no_such_tool', {});
+        const unknown = await callTool(tools, 'no_such_tool', {});
         assert.equal(unknown.isError, true);
         assert.match(textOf(unknown), /unknown tool "no_such_tool"/);
         assert.match(textOf(unknown), /register_agent, declare_intent/);
@@ -814,7 +791,7 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
     try {
       const tools = h.as(h.a);
 
-      const noIntent = await call(tools, 'claim_scope', {
+      const noIntent = await callTool(tools, 'claim_scope', {
         agent_id: h.a,
         scopes: ['file:a=MODIFY'],
       });
@@ -833,13 +810,13 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
 
       // Several at once are listed together, so a caller fixes one call rather
       // than discovering the fields one failed round trip at a time.
-      const bare = await call(tools, 'announce_done', { agent_id: h.a });
+      const bare = await callTool(tools, 'announce_done', { agent_id: h.a });
       assert.equal(bare.isError, true);
       assert.match(textOf(bare), /missing required arguments: intent_id, changeset_summary/);
 
       // Blank is absent: a stored empty scope or id is a row no later call can
       // match, so it is refused at the boundary rather than written.
-      const blank = await call(tools, 'claim_scope', {
+      const blank = await callTool(tools, 'claim_scope', {
         agent_id: h.a,
         intent_id: '   ',
         scopes: ['file:a=MODIFY'],
@@ -847,7 +824,7 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
       assert.equal(blank.isError, true);
       assert.match(textOf(blank), /missing required argument: intent_id/);
 
-      const empty = await call(tools, 'declare_intent', {
+      const empty = await callTool(tools, 'declare_intent', {
         agent_id: h.a,
         summary: 'x',
         scopes: [],

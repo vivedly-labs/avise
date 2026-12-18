@@ -16,7 +16,7 @@ import {
   type Ledger,
   type MessageRow,
 } from '@avise/ledger';
-import { hashToken, newToken } from '../tokens.js';
+import { hashToken, newToken } from '../auth.js';
 import type { LedgerBackend } from './types.js';
 
 /**

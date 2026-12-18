@@ -46,7 +46,7 @@ function ledgerIn(dir: string): Ledger {
 
 // --------------------------------------------------------------------- init
 
-test('init creates the ledger and the instructions, and touches no agent config', () => {
+test('init detects Claude Code and writes a merged MCP config', () => {
   const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
   try {
     const result = init({ cwd: r.dir, home: r.dir });
@@ -55,9 +55,16 @@ test('init creates the ledger and the instructions, and touches no agent config'
       ['claude-code'],
     );
 
-    // What init is for, now that there is no MCP entry to merge: the ledger
-    // exists, the instructions an agent reads exist, and the ledger is
-    // gitignored.
+    const config = JSON.parse(readFileSync(join(r.dir, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.ok(config.mcpServers['avise'], 'the avise server is registered');
+    assert.ok(
+      config.mcpServers['avise']!.args.includes('--db'),
+      'the ledger path is written explicitly, so sibling worktrees can share one',
+    );
+
+    // AVISE.md and the include line.
     const aviseMd = readFileSync(join(r.dir, 'AVISE.md'), 'utf8');
     assert.match(aviseMd, /declare_intent/);
     assert.ok(aviseMd.split('\n').length < 60, 'AVISE.md stays short enough to be read');
@@ -70,46 +77,15 @@ test('init creates the ledger and the instructions, and touches no agent config'
   }
 });
 
-test('init writes nothing into an agent config, and leaves an existing one alone', () => {
-  // The whole point of the removal: avise used to merge an MCP server entry
-  // into .mcp.json and a [mcp_servers.avise] block into Codex's config.toml.
-  // Writing to either now would leave an entry pointing at a server that does
-  // not exist, which is worse than no entry at all.
-  const r = repo({ agents: ['.claude/', '.codex/'] });
-  try {
-    const existing = JSON.stringify(
-      { mcpServers: { other: { command: 'node', args: ['other.js'] } } },
-      null,
-      2,
-    );
-    writeFileSync(join(r.dir, '.mcp.json'), existing, 'utf8');
-    writeFileSync(join(r.dir, '.codex', 'config.toml'), 'model = "o3"\n', 'utf8');
-
-    const result = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
-
-    assert.equal(
-      readFileSync(join(r.dir, '.mcp.json'), 'utf8'),
-      existing,
-      'an existing agent config is byte-identical afterwards',
-    );
-    assert.equal(readFileSync(join(r.dir, '.codex', 'config.toml'), 'utf8'), 'model = "o3"\n');
-    assert.ok(
-      result.changes.every((c) => !c.path.endsWith('.mcp.json') && !c.path.endsWith('config.toml')),
-      'and init does not even claim to have considered them',
-    );
-  } finally {
-    r.dispose();
-  }
-});
-
 test('init run twice changes nothing the second time', () => {
   const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
   try {
     const first = init({ cwd: r.dir, home: r.dir });
     assert.equal(first.noop, false);
 
-    const snapshot = (q: string): string => readFileSync(join(r.dir, q), 'utf8');
+    const snapshot = (p: string): string => readFileSync(join(r.dir, p), 'utf8');
     const before = {
+      mcp: snapshot('.mcp.json'),
       md: snapshot('AVISE.md'),
       claude: snapshot('CLAUDE.md'),
       gitignore: snapshot('.gitignore'),
@@ -122,10 +98,54 @@ test('init run twice changes nothing the second time', () => {
       `unexpected writes: ${JSON.stringify(second.changes.filter((c) => c.kind !== 'unchanged' && c.kind !== 'skipped'))}`,
     );
 
+    assert.equal(snapshot('.mcp.json'), before.mcp);
     assert.equal(snapshot('AVISE.md'), before.md);
     assert.equal(snapshot('CLAUDE.md'), before.claude);
     assert.equal(snapshot('.gitignore'), before.gitignore);
     assert.match(renderInit(second, false), /Nothing changed/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init merges into an existing MCP config and backs it up first', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    writeFileSync(
+      join(r.dir, '.mcp.json'),
+      JSON.stringify({ mcpServers: { existing: { command: 'node', args: ['other.js'] } } }, null, 2),
+      'utf8',
+    );
+
+    const result = init({ cwd: r.dir, home: r.dir });
+    const config = JSON.parse(readFileSync(join(r.dir, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    assert.ok(config.mcpServers['existing'], 'the existing server survives');
+    assert.ok(config.mcpServers['avise'], 'and avise is added alongside it');
+
+    const backup = result.changes.find((c) => c.path.endsWith('.mcp.json'))!.backup;
+    assert.ok(backup, 'the file was backed up before being edited');
+    const restored = JSON.parse(readFileSync(backup, 'utf8')) as { mcpServers: Record<string, unknown> };
+    assert.equal(restored.mcpServers['avise'], undefined, 'the backup is the original');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init refuses to touch a config that is not valid JSON', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    writeFileSync(join(r.dir, '.mcp.json'), '{ this is not json', 'utf8');
+    const result = init({ cwd: r.dir, home: r.dir });
+    const change = result.changes.find((c) => c.path.endsWith('.mcp.json'))!;
+    assert.equal(change.kind, 'skipped');
+    assert.match(change.detail, /not valid JSON/);
+    assert.equal(
+      readFileSync(join(r.dir, '.mcp.json'), 'utf8'),
+      '{ this is not json',
+      'a file avise cannot parse is left strictly alone',
+    );
   } finally {
     r.dispose();
   }
@@ -150,7 +170,7 @@ test('init reports plainly when no agent is detected', () => {
     assert.equal(result.detected.length, 0);
     const text = renderInit(result, false);
     assert.match(text, /Detected agents: none/);
-    assert.match(text, /only decides which instruction file/);
+    assert.match(text, /Add the MCP server by hand/);
   } finally {
     r.dispose();
   }
@@ -202,19 +222,19 @@ test('detectAgents finds Cursor and Codex by their own markers', () => {
   }
 });
 
-test('a Codex repo is detected without its config being rewritten', () => {
+test('init writes a TOML block for Codex without rewriting the rest of the file', () => {
   const r = repo({ agents: ['.codex/'] });
   try {
-    writeFileSync(join(r.dir, '.codex', 'config.toml'), 'model = "o3"\n', 'utf8');
-    const result = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
-    assert.deepEqual(
-      result.detected.map((a) => a.id),
-      ['codex'],
-    );
-    assert.equal(
-      readFileSync(join(r.dir, '.codex', 'config.toml'), 'utf8'),
-      'model = "o3"\n',
-      'detection reads the file; it never writes to it',
+    writeFileSync(join(r.dir, '.codex', 'config.toml'), 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n', 'utf8');
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const toml = readFileSync(join(r.dir, '.codex', 'config.toml'), 'utf8');
+    assert.match(toml, /model = "o3"/, 'existing settings survive');
+    assert.match(toml, /\[mcp_servers\.other\]/, 'existing servers survive');
+    assert.match(toml, /\[mcp_servers\.avise\]/);
+
+    const second = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    assert.ok(
+      second.changes.filter((c) => c.path.endsWith('config.toml')).every((c) => c.kind === 'unchanged'),
     );
   } finally {
     r.dispose();
@@ -470,19 +490,18 @@ test('arbitrate closes a conflict and is explicit that it does not move the leas
 
 // ------------------------------------------------------------------- doctor
 
-test('doctor reports a missing AVISE.md and include line, but not a missing config', () => {
+test('doctor diagnoses a missing MCP config and says how to fix it', () => {
   const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
   try {
-    // Agent installed, avise never run.
+    // Agent installed, avise never run: the config is missing.
     const ledger = ledgerIn(r.dir);
     const out = doctor(ledger, null, { cwd: r.dir, home: join(r.dir, 'no-home') });
 
+    assert.equal(out.code, 1, 'a missing config is an error, not a warning');
+    assert.match(out.text, /ERROR.*\.mcp\.json is missing/);
+    assert.match(out.text, /fix: Run `avise init`/);
     assert.match(out.text, /AVISE\.md is missing/);
     assert.match(out.text, /CLAUDE\.md does not reference AVISE\.md/);
-    // There is no agent config for avise to be absent from any more, so
-    // doctor must not invent a complaint about one.
-    assert.doesNotMatch(out.text, /\.mcp\.json/);
-    assert.doesNotMatch(out.text, /has no avise entry/);
     ledger.close();
   } finally {
     r.dispose();
@@ -499,7 +518,7 @@ test('doctor is clean after init, and flags a missing mission as a warning only'
     assert.equal(out.code, 0, 'a missing mission must never be an error');
     assert.match(out.text, /warn {2}no mission is set/);
     assert.match(out.text, /fix: avise mission set/);
-    assert.match(out.text, /ok {4}Claude Code detected/);
+    assert.match(out.text, /ok {4}Claude Code: configured in \.mcp\.json/);
     assert.match(out.text, /ok {4}AVISE\.md present/);
     assert.match(out.text, /advisory mode/);
     assert.doesNotMatch(out.text, /ERROR/);
@@ -534,6 +553,19 @@ test('doctor reports an unopenable ledger as an error with a recovery step', () 
   }
 });
 
+test('doctor warns when a config points at a different ledger than this one', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    init({ cwd: r.dir, home: r.dir, db: join(r.dir, 'elsewhere.db') });
+    const ledger = ledgerIn(r.dir);
+    const out = doctor(ledger, null, { cwd: r.dir, home: r.dir });
+    assert.match(out.text, /points at a different ledger/);
+    assert.match(out.text, /Two agents on two ledgers cannot see each other/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
 
 test('doctor warns that on_block = warn means nothing is ever blocked', () => {
   const r = repo({ agents: ['.claude/'] });

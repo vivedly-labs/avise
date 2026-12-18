@@ -1,31 +1,85 @@
 /**
- * The referee, as a library.
+ * The referee, as a library, plus the two transports that carry it.
  *
- * This package used to serve MCP -- a stdio server for a local agent, and the
- * same tools over HTTP for a relay. Both are gone: agents now reach avise
- * through a single unified platform rather than through MCP, so the transport
- * layer went with it.
+ * Both halves are exported here on purpose, because avise is used two ways and
+ * they need different things:
  *
- * What is left is everything that was never about MCP in the first place, and
- * which the CLI and the dashboard both depend on:
+ *  - On one machine, the CLI and the dashboard call `AviseTools` directly and
+ *    never go near a socket. `createContext` hands them a local ledger.
+ *  - Across machines, a team shares one ledger: `createRequestHandler` serves
+ *    the `LedgerBackend` seam over authenticated HTTP, and `RemoteBackend`
+ *    drives it from the other side. That is the whole of team mode, and the
+ *    join token in `auth.ts` is how a second person is let in.
  *
- *  - `AviseTools`, the referee operations themselves -- register, declare,
- *    claim, query, announce. The verdicts, not the protocol that carried them.
- *  - the policy file, which decides lease length and the `on_block` posture.
- *  - path resolution, which finds the repository root and the ledger inside it.
- *  - the local SQLite backend.
- *
- * The package name is now wider than what it holds. Renaming it is a published
- * -package decision rather than a code one, so it is left alone here and
- * tracked separately.
+ * `dispatch` is kept alongside `callTool` for one reason: it maps an operation
+ * name to a method without wrapping the answer in MCP's envelope, so the
+ * shared tools suite can drive the referee by name over either transport. An
+ * operation that stops being reachable by its name is unreachable whatever is
+ * in front of it, which is what that mapping exists to catch.
  */
 
-export { createBackend, LocalBackend, type BackendConfig, type LedgerBackend } from './backend/index.js';
-export { createContext, type AviseContext } from './context.js';
-export { serveHttp, serveStdio, type HttpServerOptions } from './mcp.js';
-
-export { DEFAULT_POLICY, loadPolicy, parsePolicyToml, type Policy } from './policy.js';
-
+export {
+  backendConfigFor,
+  callTool,
+  createContext,
+  createServer,
+  serveStdio,
+  SERVER_NAME,
+  SERVER_VERSION,
+  type AviseContext,
+  type RelayOptions,
+} from './server.js';
+export {
+  createBackend,
+  LocalBackend,
+  withoutTrailingSlashes,
+  RelayError,
+  RelayMethodUnavailableError,
+  RelayUnreachableError,
+  RELAY_RPC_PREFIX,
+  RemoteBackend,
+  WIRE_METHODS,
+  wireMethod,
+  type ActsAsRule,
+  type BackendConfig,
+  type Exposure,
+  type LedgerBackend,
+  type RelayRequest,
+  type RelayResponse,
+  type RemoteBackendOptions,
+  type WireMethod,
+} from './backend/index.js';
+export {
+  enforceActsAs,
+  handleRelayRpc,
+  isRelayRpcPath,
+  relayArgs,
+  relayMethodOf,
+  type RelayOutcome,
+} from './relay.js';
+export {
+  checkAuth,
+  hashesEqual,
+  hashToken,
+  JOIN_SECRET_NAME,
+  newToken,
+  parseBearer,
+  STDIO_TRUST_NOTE,
+  type AuthOutcome,
+  type AuthRequest,
+  type AuthStore,
+  type BearerResult,
+} from './auth.js';
+export { createRequestHandler, establishJoinToken, readBody } from './http.js';
+export { exposureWarning, isExposedHost } from './bind.js';
+export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
+export { dispatch, toolNames, type Args } from './dispatch.js';
+export {
+  DEFAULT_POLICY,
+  loadPolicy,
+  parsePolicyToml,
+  type Policy,
+} from './policy.js';
 export {
   BOUNDARY_ACTIONS,
   checkAction,
@@ -45,7 +99,6 @@ export {
   resolvePaths,
   type ResolvedPaths,
 } from './paths.js';
-
 export {
   AviseTools,
   ToolError,

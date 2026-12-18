@@ -4,6 +4,7 @@ import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
 import { detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
+import type { RelayDiagnosis } from './relay-doctor.js';
 import { plainUi, type Ui } from './ui/index.js';
 
 /**
@@ -310,6 +311,20 @@ export interface DoctorOptions {
   cwd?: string;
   db?: string;
   home?: string;
+  /**
+   * Set when a relay is configured, which changes what `doctor` is reporting
+   * on. There is no local ledger in relay-client mode and there is not
+   * supposed to be, so the ledger checks are replaced by `checks` — the
+   * reachability, auth and skew probes from `relay-doctor.ts`.
+   *
+   * The probes are passed in already run rather than performed here, so
+   * `doctor` stays synchronous and testable without a socket. `bin.ts` runs
+   * them, because that is where the network belongs.
+   */
+  relay?: {
+    url: string;
+    checks: readonly RelayDiagnosis[];
+  };
 }
 
 /** Two paths naming the same file, allowing for separator and case differences. */
@@ -318,6 +333,48 @@ function samePath(a: string, b: string): boolean {
   const left = norm(a);
   const right = norm(b);
   return left === right || left.toLowerCase() === right.toLowerCase();
+}
+
+/**
+ * Whether the agent's config points at this ledger.
+ *
+ * The config is parsed rather than substring-matched: JSON escapes the
+ * backslashes in a Windows path, so comparing raw text reports a mismatch on
+ * a config that is in fact correct.
+ */
+function configuredLedgerMatches(
+  text: string,
+  format: 'json' | 'toml',
+  dbPath: string,
+): boolean {
+  if (format === 'json') {
+    try {
+      const doc = JSON.parse(text) as Record<string, unknown>;
+      const servers = (doc['mcpServers'] ?? doc['servers']) as
+        | Record<string, { args?: unknown }>
+        | undefined;
+      const args = servers?.['avise']?.args;
+      if (!Array.isArray(args)) return false;
+      const dbFlag = args.indexOf('--db');
+      // No --db at all means the server falls back to this repo's git root,
+      // which is this ledger.
+      if (dbFlag === -1) return true;
+      const configured = args[dbFlag + 1];
+      return typeof configured === 'string' && samePath(configured, dbPath);
+    } catch {
+      return false;
+    }
+  }
+
+  // TOML: match the quoted path in the avise block.
+  const block = /\[mcp_servers\.avise\][\s\S]*?(?=\n\s*\[|$)/.exec(text);
+  if (!block) return false;
+  if (!block[0].includes('--db')) return true;
+  for (const match of block[0].matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+    const value = match[1]!.replace(/\\(.)/g, '$1');
+    if (samePath(value, dbPath)) return true;
+  }
+  return false;
 }
 
 /**
@@ -347,8 +404,14 @@ export function doctor(
     found.push({ level: 'ok', what: `repository root: ${paths.repoRoot}` });
   }
 
-  // --- ledger
-  if (ledgerError !== null || ledger === null) {
+  // --- ledger, or the relay that stands in for it
+  if (opts.relay !== undefined) {
+    found.push({
+      level: 'ok',
+      what: `no local ledger: coordinating through the relay at ${opts.relay.url}`,
+    });
+    found.push(...opts.relay.checks);
+  } else if (ledgerError !== null || ledger === null) {
     found.push({
       level: 'error',
       what: `ledger at ${paths.dbPath} could not be opened: ${ledgerError ?? 'unknown error'}`,
@@ -411,30 +474,46 @@ export function doctor(
     });
   }
 
-  // --- agents
-  //
-  // This used to check each agent's own config: that it had an avise entry,
-  // and that the entry pointed at this ledger rather than another one. Both
-  // questions went with MCP. `avise init` no longer writes to an agent's
-  // config, so an entry there would be stale at best, and a check that reports
-  // on a file avise does not write is a check that can only be wrong.
-  //
-  // What is still worth saying is whether anything here could be coordinated
-  // at all, and whether the instructions an agent reads are present -- which
-  // the AVISE.md check below answers.
+  // --- agent configs
   const detected = detectAgents(paths.repoRoot, opts.home);
+  // In relay mode the config points at `avise mcp --relay`, not at a ledger
+  // path, so the "points at a different ledger" check below has nothing to
+  // compare and would warn on a correct setup.
+  const checkLedgerPath = opts.relay === undefined;
   if (detected.length === 0) {
     found.push({
       level: 'warn',
       what: 'no coding agent detected in this repo',
-      fix: 'avise looks for .claude/, CLAUDE.md, .cursor/, .codex/, AGENTS.md or ~/.claude.json.',
+      fix: 'avise looks for .claude/, CLAUDE.md, .cursor/, .codex/, AGENTS.md or ~/.claude.json. Add the MCP server by hand if your agent is elsewhere.',
     });
-  } else {
-    for (const agent of detected) {
+  }
+  for (const agent of detected) {
+    const configPath = join(paths.repoRoot, agent.configPath);
+    const text = readText(configPath);
+    if (text === null) {
       found.push({
-        level: 'ok',
-        what: `${agent.label} detected (found ${agent.evidence.join(', ')})`,
+        level: 'error',
+        what: `${agent.label} is installed but ${agent.configPath} is missing, so it cannot see avise`,
+        fix: 'Run `avise init` to write it.',
       });
+      continue;
+    }
+    if (!/\bavise\b/.test(text)) {
+      found.push({
+        level: 'error',
+        what: `${agent.configPath} has no avise entry, so ${agent.label} will not call it`,
+        fix: 'Run `avise init` to merge the entry in. Your existing servers are preserved and the file is backed up first.',
+      });
+      continue;
+    }
+    if (checkLedgerPath && !configuredLedgerMatches(text, agent.configFormat, paths.dbPath)) {
+      found.push({
+        level: 'warn',
+        what: `${agent.configPath} points at a different ledger than this one (${paths.dbPath})`,
+        fix: 'Two agents on two ledgers cannot see each other. Re-run `avise init --db <shared path>` in each worktree, pointing both at one file.',
+      });
+    } else {
+      found.push({ level: 'ok', what: `${agent.label}: configured in ${agent.configPath}` });
     }
   }
 

@@ -206,10 +206,19 @@ export interface LedgerBackend {
 /**
  * Which backend to build.
  *
- * `--db <path>` yields `local`, and that is now the only kind: the `remote`
- * kind was a relay reached over MCP, and it went when MCP did. It stays a
- * tagged union rather than collapsing to a plain object so that
- * `createBackend`'s switch is still exhaustive, and a second kind makes the
- * compiler point at every place that has to learn about it.
+ * `--db <path>` yields `local`; `--relay <url> --token <tok>` yields `remote`.
+ * The tagged union keeps `createBackend`'s switch exhaustive, so a third kind
+ * makes the compiler point at every place that has to learn about it.
  */
-export type BackendConfig = { kind: 'local'; dbPath: string };
+export type BackendConfig =
+  | { kind: 'local'; dbPath: string }
+  | {
+      kind: 'remote';
+      /** The relay's base URL, e.g. `http://relay.internal:7391`. */
+      url: string;
+      /**
+       * The relay's join token. Enrolment presents this; the per-agent token
+       * that `issueAgentToken` returns is adopted for every later call.
+       */
+      token: string;
+    };

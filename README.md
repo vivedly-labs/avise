@@ -33,11 +33,9 @@ auditable and benchmarkable.
 
 **Status:** pre-alpha. Establishing the CooperBench baseline.
 
-The MCP server has been removed: agents reach avise through a single unified
-platform, which is being built separately. What ships today is the referee, the
-ledger and the surfaces over them — `avise status / watch / pets / dash / run`,
-the VS Code extension and the hooks. Why that flag is in the install command:
-[Requirements](#requirements).
+Works with any MCP agent — Claude Code, Codex, Cursor — and sits under
+orchestrators like Orca rather than replacing them. Why that flag is in the
+install command: [Requirements](#requirements).
 
 ## Why
 
@@ -159,11 +157,10 @@ cd /path/to/your/repo
 avise init
 ```
 
-`init` creates the ledger, writes `AVISE.md`, adds `.avise/` to `.gitignore`,
-and reports which agents are installed here. It writes nothing into an agent's
-own config: there is no MCP entry to merge any more, and an entry pointing at a
-server that no longer exists would be worse than none. It prints exactly what it
-changed, and running it twice changes nothing.
+`init` detects the agents installed in the repo, merges an `avise` MCP server
+entry into each agent's config — backing the file up first and keeping every
+server already there — writes `AVISE.md`, and adds `.avise/` to `.gitignore`.
+It prints exactly what it changed, and running it twice changes nothing.
 
 Set the mission so agents know why the work exists:
 
@@ -518,17 +515,48 @@ git worktree add ../repo-b
 cd ../repo-b && avise init --db /abs/path/to/repo/.avise/ledger.db
 ```
 
-`avise doctor` reports the ledger it found, the mission, and whether `AVISE.md`
-is in place. It no longer inspects an agent's own config: avise does not write
-to one, and a check that reports on a file it does not write can only be wrong.
+`avise doctor` warns when a config points at a different ledger than the one
+it is inspecting.
 
 ## Two agents on two machines
 
-Cross-machine coordination went with MCP: the relay served the eight tools over
-HTTP, and both halves of that — the transport and the tools it carried — are
-gone. Coordinating agents on separate machines is a job for the unified
-platform, which is where the transport now lives. On one machine, every agent
-sharing a working copy shares its ledger, and that path is unchanged.
+A shared file no longer works, so the agents share a *relay* instead. One host
+runs the server over HTTP; it holds the only ledger.
+
+```bash
+# on the host that will hold the ledger
+avise-server --http --port 7391 --db /srv/avise/ledger.db
+# prints a join token once: that is what agents enrol with
+```
+
+Agents whose MCP client speaks the HTTP transport point at `http://host:7391/mcp`
+directly. Agents whose client can only launch a local command get the same
+relay over stdio:
+
+```bash
+avise mcp --relay http://host:7391 --token <join-token>
+```
+
+That is a proxy and nothing more. It keeps **no ledger and no cache**: every
+call is a round trip, because each one sits beside an LLM call that takes
+seconds and a cached "nobody holds this" is a licence to overwrite somebody. It
+has no clock of its own either — the relay times every lease, so a laptop whose
+clock is an hour out cannot talk itself into a write.
+
+**If the relay cannot be reached, the tools refuse.** They never report
+`clear`, because that word means *the referee checked and nobody holds this*,
+and an agent that reads it writes. Note that the pre-commit hook goes the other
+way and fails open: a commit must not be blocked by a broken referee, but a
+write must not be approved by one. The reasoning for both is in
+[decision 24](docs/decisions.md).
+
+A relay sees scope names, intent summaries and decisions. It never sees file
+contents, diffs or source code — see
+[the trust model](SECURITY.md#what-a-relay-can-see-and-what-it-cannot).
+
+Running one for a team, how agents join, and a worked two-host example:
+[`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
+--token <tok>` checks reachability, the token and clock skew, each with the fix.
 
 ## Layout
 
@@ -536,8 +564,8 @@ sharing a working copy shares its ledger, and that path is unchanged.
 |---|---|
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
-| `packages/server` | the referee: the eight operations, the policy file, path resolution and the local backend. The MCP server and the relay that used to live here are gone; the name is wider than what it holds. |
-| `packages/cli` | `avise init / status / watch / pets / dash / run / agents / guard / arbitrate / doctor / mission`, the themed terminal UI, and the agent supervisor. |
+| `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
+| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
 | `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
