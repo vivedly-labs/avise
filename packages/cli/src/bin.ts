@@ -9,6 +9,8 @@ import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
 import { loadScene, SCENE_EXT } from './scene.js';
 import { checkRelay } from './relay-doctor.js';
+import { teamCode, teamJoin, teamLeave, teamServe, teamStatus } from './teamcmd.js';
+import { loadTeam, teamPath } from './team.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
@@ -52,6 +54,11 @@ Usage:
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
+  avise team serve [--port <n>] [--host <a>] host a team, and print a join code
+  avise team join <code>                     join a team somebody is hosting
+  avise team status                          the team this machine is in
+  avise team code                            print the join code again (host only)
+  avise team leave                           forget the team this machine joined
   avise mcp [--db <path>]                    serve MCP over stdio, local ledger
   avise mcp --relay <url> --token <tok>      the same, proxied to a relay
 
@@ -202,6 +209,9 @@ try {
       port: { type: 'string' },
       host: { type: 'string' },
       http: { type: 'boolean', default: false },
+      'public-url': { type: 'string' },
+      'join-token': { type: 'string' },
+      name: { type: 'string' },
       open: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -727,6 +737,17 @@ switch (command) {
         );
       }
       // Never `emit`: stdout belongs to the MCP protocol from here on.
+      // A machine that has joined a team coordinates through it. Requiring
+      // --relay here as well would mean every agent config on every machine
+      // carried the relay address and its token, which is the hand-passing
+      // "avise team join" exists to end -- and the first time one of them was
+      // missed, that agent would coordinate with nobody and be told its scopes
+      // were free.
+      const joined = loadTeam(teamPath(resolvePaths({ ...dbOpt }).aviseDir));
+      if (joined !== null) {
+        await runMcpRelay({ url: joined.url, token: joined.token });
+        break;
+      }
       await runMcpLocal(dbOpt);
       break;
     }
@@ -743,6 +764,54 @@ switch (command) {
     // Never `emit`: stdout belongs to the MCP protocol from here on, and this
     // call does not return until the agent disconnects.
     await runMcpRelay({ url: relay.url, token });
+    break;
+  }
+
+  case 'team': {
+    const sub = positionals[1] ?? 'status';
+    switch (sub) {
+      case 'serve': {
+        const port = values.port === undefined ? 7391 : Number(values.port);
+        if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+          fail(`invalid --port "${values.port}"`, 'Give a port between 1 and 65535.');
+        }
+        // Never returns: it holds the socket until interrupted.
+        await teamServe({
+          port,
+          ...(values.host !== undefined ? { host: values.host } : {}),
+          ...(values.db !== undefined ? { db: values.db } : {}),
+          ...(values.name !== undefined ? { name: values.name } : {}),
+          ...(values['join-token'] !== undefined ? { joinToken: values['join-token'] } : {}),
+          ...(values['public-url'] !== undefined ? { publicUrl: values['public-url'] } : {}),
+        });
+        break;
+      }
+      case 'join': {
+        const code = positionals[2];
+        if (code === undefined || code.trim() === '') {
+          fail(
+            'avise team join needs the code',
+            'Paste the code the host printed, which starts with "avise1_".',
+          );
+        }
+        emit(await teamJoin(code, dbOpt));
+        break;
+      }
+      case 'status':
+        emit(await teamStatus(dbOpt));
+        break;
+      case 'code':
+        emit(teamCode(dbOpt));
+        break;
+      case 'leave':
+        emit(teamLeave(dbOpt));
+        break;
+      default:
+        fail(
+          `unknown "avise team" subcommand "${sub}"`,
+          'It takes: serve, join, status, code, leave.',
+        );
+    }
     break;
   }
 
