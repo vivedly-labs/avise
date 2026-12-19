@@ -1,0 +1,71 @@
+# Daily count of the days since the last published release.
+#
+# Nothing else in this repository notices the project going quiet:
+# lifecycle.yml prunes stale issues and governance-drift.yml watches the
+# settings. Past ten days without a release this opens an issue, comments on
+# it while the gap lasts, and closes it on the first run after a release ships.
+# It never releases anything; release.yml is tag-driven and a human cuts the
+# release. The logic, and why, is in scripts/github/release-cadence.mjs.
+name: release-cadence
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  # A change to the check itself runs it as a dry run, in its own job with a
+  # read-only token, which decides and prints but files nothing.
+  pull_request:
+    paths:
+      - '.github/workflows/release-cadence.yml'
+      - 'scripts/github/release-cadence.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A pull request gets a read-only token and a dry run. The pull request's own
+  # copy of the script runs here, so it must not hold a token that can write.
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide, without filing anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          echo '### Release cadence (dry run)' >> "$GITHUB_STEP_SUMMARY"
+          node scripts/github/release-cadence.mjs --dry-run | tee -a "$GITHUB_STEP_SUMMARY"
+
+  cadence:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One run at a time: a manual dispatch overlapping the scheduled run could
+    # otherwise both find no issue and both file one.
+    concurrency:
+      group: release-cadence
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Count the days since the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          echo '### Release cadence' >> "$GITHUB_STEP_SUMMARY"
+          node scripts/github/release-cadence.mjs | tee -a "$GITHUB_STEP_SUMMARY"
