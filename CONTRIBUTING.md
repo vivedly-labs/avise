@@ -78,12 +78,9 @@ node scripts/github/user-requests.mjs
 - **`release/*` branches.** A release publishes changes that were each already
   reviewed; it is not itself a change.
 - **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
-  link, a wrong word. If you find yourself reaching for it often, the threshold
-  is wrong and that is worth an issue of its own.
-
-Adding your own row to [`docs/adopters.md`](docs/adopters.md) is the third kind:
-open the pull request, and a maintainer adds the label. Saying that you use
-avise should not require filing an issue about yourself first.
+  link, a wrong word, or adding or removing your own row in
+  [`docs/adopters.md`](docs/adopters.md). If you find yourself reaching for it
+  often, the threshold is wrong and that is worth an issue of its own.
 
 ## Credit for asking
 
