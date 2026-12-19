@@ -3,7 +3,15 @@ import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import {
+  arbitrate,
+  doctor,
+  guard,
+  missionSet,
+  missionShow,
+  status,
+  statusJson,
+} from './commands.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
@@ -41,7 +49,7 @@ const USAGE = `avise — coordination for parallel AI coding agents
 
 Usage:
   avise init [--strict] [--db <path>]        detect agents, wire up MCP, write AVISE.md
-  avise status                               agents, held scopes, open conflicts
+  avise status [--json]                      agents, held scopes, open conflicts
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
@@ -71,7 +79,9 @@ Options:
   --json        have "avise dash" print one line of JSON instead of a banner,
                 for a program that starts it. Includes the token. On
                 "avise agents" it prints the installed agents, their model
-                hints and your saved setups, for another tool to read.
+                hints and your saved setups, for another tool to read. On
+                "avise status" it prints the snapshot as one JSON document,
+                times in epoch milliseconds, never coloured.
   --with <id>   which agent "avise run" launches: claude or codex. Default: the
                 first one found on PATH. "avise agents" lists them.
   --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
@@ -276,7 +286,11 @@ switch (command) {
   }
 
   case 'status':
-    emit(withLedger((ledger) => status(ledger, Date.now(), ui())));
+    emit(
+      withLedger((ledger) =>
+        values.json === true ? statusJson(ledger, Date.now()) : status(ledger, Date.now(), ui()),
+      ),
+    );
     break;
 
   case 'agents': {

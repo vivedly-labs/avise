@@ -7,7 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import {
+  arbitrate,
+  doctor,
+  guard,
+  missionSet,
+  missionShow,
+  status,
+  statusJson,
+} from './commands.js';
 import { detectAgents } from './detect.js';
 import { init, renderInit } from './init.js';
 
@@ -308,6 +316,115 @@ test('status on an empty ledger says so rather than printing an empty table', ()
     assert.match(out.text, /nothing is claimed; every scope is free/);
     assert.match(out.text, /none outstanding/);
     ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('status --json carries the same snapshot in milliseconds, for a program', async () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    await tools.setMission({ goal: 'Ship retries.', constraints: [], non_goals: [], author: 'human' });
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intentA = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    await tools.claimScope({
+      agent_id: a,
+      intent_id: intentA.data.intent_id,
+      scopes: ['symbol:PaymentService=EXTEND'],
+      lease_seconds: 1800,
+    });
+    await tools.declareIntent({
+      agent_id: b,
+      summary: 'rewrite PaymentService',
+      scopes: ['symbol:PaymentService=REPLACE'],
+    });
+
+    const now = Date.now();
+    const out = statusJson(ledger, now);
+    assert.equal(out.code, 0);
+    const doc = JSON.parse(out.text) as {
+      now: number;
+      mission: { goal: string } | null;
+      agents: Array<{ name: string; heldScopes: number; openIntents: number }>;
+      heldScopes: Array<{ scope: { normKey: string }; expiresAt: number }>;
+      openConflicts: Array<{ rule: string }>;
+    };
+    assert.deepEqual(Object.keys(doc).sort(), [
+      'agents',
+      'heldScopes',
+      'mission',
+      'now',
+      'openConflicts',
+    ]);
+    assert.equal(doc.now, now);
+    assert.equal(doc.mission?.goal, 'Ship retries.');
+    const agentA = doc.agents.find((x) => x.name === 'agent_a');
+    assert.equal(agentA?.heldScopes, 1);
+    assert.equal(agentA?.openIntents, 1);
+    assert.equal(doc.heldScopes.length, 1);
+    assert.equal(doc.heldScopes[0]!.scope.normKey, 'symbol:PaymentService');
+    // A number to compare against `now`, never a rendered "30m".
+    assert.equal(typeof doc.heldScopes[0]!.expiresAt, 'number');
+    assert.ok(doc.heldScopes[0]!.expiresAt > now);
+    assert.equal(doc.openConflicts.length, 1);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('avise status --json never colours its output, even when colour is forced', async () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    // Every kind of string the table colours, so an escape has somewhere to hide.
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    await tools.setMission({ goal: 'Ship retries.', constraints: [], non_goals: [], author: 'human' });
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intentA = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    await tools.claimScope({
+      agent_id: a,
+      intent_id: intentA.data.intent_id,
+      scopes: ['symbol:PaymentService=EXTEND'],
+      lease_seconds: 1800,
+    });
+    await tools.declareIntent({
+      agent_id: b,
+      summary: 'rewrite PaymentService',
+      scopes: ['symbol:PaymentService=REPLACE'],
+    });
+    ledger.close();
+
+    const res = runCli(['status', '--json', '--db', join(r.dir, '.avise', 'ledger.db')], {
+      env: { FORCE_COLOR: '3' },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    // JSON.stringify writes ESC inside a string as \u001b, so look for both.
+    assert.doesNotMatch(res.stdout, /\x1b|\\u001b/i);
+    const doc = JSON.parse(res.stdout) as {
+      now: number;
+      agents: unknown[];
+      heldScopes: unknown[];
+      openConflicts: unknown[];
+    };
+    assert.equal(typeof doc.now, 'number');
+    assert.equal(doc.agents.length, 2);
+    assert.equal(doc.heldScopes.length, 1);
+    assert.equal(doc.openConflicts.length, 1);
   } finally {
     r.dispose();
   }
@@ -632,9 +749,16 @@ test('avise mission set and show round-trip, and supersede keeps history', () =>
  * Nothing short of running the process can catch that -- argument dispatch and
  * the exit code ARE the behaviour here.
  */
-function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runCli(
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+): { status: number | null; stdout: string; stderr: string } {
   const entry = fileURLToPath(new URL('./bin.js', import.meta.url));
-  const r = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [entry, ...args], {
+    encoding: 'utf8',
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+  });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 

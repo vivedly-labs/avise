@@ -386,7 +386,7 @@ terminal says `blocked`.
 
 | | |
 |---|---|
-| `avise status` | prints once and exits. For scripts and CI. |
+| `avise status` | prints once and exits. For scripts and CI; `--json` gives a program the same snapshot. |
 | `avise watch` | the live terminal board, with a creature per agent. |
 | `avise dash` | the same in a browser, on loopback. |
 | VS Code | the Fleet panel, plus a badge on every held file in the Explorer. |

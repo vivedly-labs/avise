@@ -173,6 +173,23 @@ function leaseCell(u: Ui, msLeft: number): string {
   return `${u.meter(frac, 8, color)} ${u.muted(formatDuration(msLeft))}`;
 }
 
+/**
+ * The same snapshot as {@link status}, as one JSON document for a program:
+ * times stay epoch milliseconds beside the `now` they were measured against,
+ * and nothing here asks a `Ui` about colour, so a pipe never sees an escape.
+ */
+export function statusJson(ledger: Ledger, now: number = Date.now()): CommandOutput {
+  const s = ledger.status(now);
+  const doc = {
+    now: s.now,
+    mission: s.mission,
+    agents: s.agents,
+    heldScopes: s.heldScopes,
+    openConflicts: s.openConflicts,
+  };
+  return { text: JSON.stringify(doc, null, 2), code: 0 };
+}
+
 // -------------------------------------------------------------------- guard
 
 export interface GuardOptions {
