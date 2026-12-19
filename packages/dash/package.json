@@ -1,6 +1,6 @@
 {
   "name": "@avise/dash",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -25,9 +25,9 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@avise/core": "0.1.2",
-    "@avise/ledger": "0.1.2",
-    "@avise/server": "0.1.2"
+    "@avise/core": "0.2.0",
+    "@avise/ledger": "0.2.0",
+    "@avise/server": "0.2.0"
   },
   "license": "Apache-2.0",
   "repository": {
