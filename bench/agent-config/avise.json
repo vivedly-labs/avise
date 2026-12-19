@@ -1,0 +1,49 @@
+{
+  "$comment": [
+    "Template for the coop+avise arm's --agent-config file. bench/run.mjs",
+    "renders one copy of this per feature-pair, substituting the {{...}}",
+    "markers, and writes it into that pair's directory under the run.",
+    "",
+    "Upstream takes --agent-config as a path and forwards it to the agent",
+    "framework without parsing it, so this schema belongs to the framework and",
+    "is not documented upstream. Protocol v1 therefore does not assume the",
+    "injection landed: every coop+avise pair is checked for avise tool calls",
+    "afterwards, and a pair with none is reported as injection-unverified",
+    "rather than as a pass or a fail. See bench/PROTOCOL.md section 7.",
+    "",
+    "Two preconditions this file cannot verify by itself: the agent container",
+    "must be able to run the avise CLI, and must be able to reach the relay on",
+    "the host. Both failures are silent at the agent, because avise's tools",
+    "refuse rather than report 'clear' when the relay is unreachable, and both",
+    "surface as injection-unverified.",
+    "",
+    "The instructions string is not written here. It is the AVISE.md that the",
+    "real `avise init` produces, inlined at render time, so this arm tests the",
+    "contract the product actually ships."
+  ],
+
+  "mcp_servers": {
+    "avise": {
+      "command": "npx",
+      "args": [
+        "--yes",
+        "@avise/cli@{{avise_version}}",
+        "mcp",
+        "--relay",
+        "{{relay_url}}",
+        "--token",
+        "{{join_token}}"
+      ]
+    }
+  },
+
+  "instructions": "{{avise_md}}",
+
+  "metadata": {
+    "arm": "coop+avise",
+    "protocol": "{{protocol}}",
+    "pair": "{{pair}}",
+    "relay_url": "{{relay_url}}",
+    "ledger": "{{ledger_path}}"
+  }
+}

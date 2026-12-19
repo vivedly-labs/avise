@@ -608,10 +608,96 @@ case is filtered out and then missed when it counts.
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
 
+## 26. The benchmark protocol is committed before the first run, and it names four arms
+
+`bench/` promised three files and held none. The question was not what to
+measure but in what order to decide it, because the ordering is the only part
+of a benchmark that cannot be fixed afterwards.
+
+**Decision.** `bench/PROTOCOL.md` lands before any run, and every number later
+published traces to a sentence in it. Four choices in it are load-bearing, and
+each one closes an objection that would otherwise end the discussion.
+
+**The subset is upstream's, taken verbatim.** `subset-v1` is the published
+`flash` subset: 20 tasks, 50 pairs. Any selection we made, for any criterion we
+could articulate, would be a selection made by people who already know what
+avise does well — and no explanation answers that. Upstream published `flash`
+without reference to avise, so there is nothing to argue about. The cost is
+that we cannot tune the sample, which is the point. `bench/select.mjs` copies,
+sorts, counts and hashes it, and refuses to overwrite the frozen file.
+
+**Four arms, and `team` is not optional.** `solo`, `coop`, `team`,
+`coop+avise`. CooperBench's `team` setting is itself a coordination layer — a
+lead plus members, a Redis-backed shared task list, a shared scratchpad, and
+role-specific prompts — and it is the only arm that separates *coordination
+helps* from *avise helps*. Without it the result reads "two uncoordinated
+agents do worse than one, and avise helps", and the first question is "compared
+with what?". It is also the arm most likely to be dropped by accident, because
+it costs the same as the others and its result could be unflattering. So it is
+in the protocol before the run rather than after. `coop+avise` is paired with
+`coop` and differs from it in exactly one thing: the injected MCP server and
+its instruction text. Everything else — model, agent framework, backend,
+subset, pair order, concurrency — is held constant by the runner.
+
+**One ledger per feature-pair, torn down after each.** A ledger holds
+registered agents, open intents, held claims with unexpired leases, conflicts
+and an append-only event log. Carried into the next pair it starts that pair
+against scopes claimed by agents that no longer exist, from a repository state
+that no longer applies; with 30-minute leases, most of a 50-pair arm would
+block against ghosts. Every pair after the first would measure contamination —
+and it would fail in the *flattering* direction, because stale claims produce
+blocks and blocks look like avise working. One shared ledger is sufficient on
+its own for a reviewer to discard the arm. So the ledger path contains the repo,
+task and both feature ids, the runner asserts the path is new before the pair
+starts, and one relay process per pair is stopped afterwards including on
+failure. The ledger *file* is kept as evidence: teardown means never used
+again, not deleted.
+
+**Success is the harness's criterion, not ours.** A pair is resolved when
+`both_passed` is true in its `eval.json` — both features' hidden tests passing,
+on the merged tree in the cooperative settings. `bench/gap.mjs` reads that
+field and nothing else: it does not parse test output, re-run anything, apply a
+threshold, or count a pair as partly passed. We did not write the benchmark and
+we do not get to define a pass in it.
+
+Two consequences worth stating, because they are what the harness is built to
+make unavoidable.
+
+**An arm with no observed avise tool calls publishes no number.** avise's
+tools refuse rather than report `clear` when the relay is unreachable
+(decision 24), so an injection that never arrived is silent at the agent: the
+pair simply runs as the `coop` arm. The per-pair ledger's event log is the only
+place that shows whether avise was called at all, so a pair with no events is
+recorded as `injection-unverified` and excluded from both the numerator and the
+denominator. The agent-config schema is the one part of this that upstream does
+not document — it forwards the file to the agent framework unparsed — which is
+exactly why the arm verifies rather than assumes.
+
+**No results file exists until a run produces one.** `baseline-v1.md` and
+`failure-taxonomy-v1.md` are absent from the repository by design, and
+`bench:gap` writes nothing when pointed at a run with no eval output. A
+plausible table — four arms, a rate, a decimal point — that nobody can trace to
+an `eval.json` is worse than no table. For the same reason the runner creates
+each run directory exclusively and never writes one twice, and a run narrowed
+with `--arm` or `--pairs` is marked partial and cannot be published.
+
+CooperBench stays in a sibling directory, unmodified and never vendored.
+Everything avise needs goes in through flags the harness already has, and the
+runner checks the harness's own `--help` for every flag and setting name it
+depends on — so when upstream renames something the run stops and says which
+name went missing, rather than the harness being patched to fit us.
+
+Like `scripts/`, nothing under `bench/` imports from `packages/`: an import
+would share a module registry with the thing being measured and could agree
+with it about a mistake. The bench scripts drive the shipped binaries instead,
+and the instruction text handed to the agent is the `AVISE.md` the real
+`avise init` writes, so the arm tests the contract the product ships.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is
 correct for now and the signature it satisfies is already injectable.
-CooperBench integration. Agent-to-agent negotiation. Any LLM call anywhere.
+A CooperBench *result* — the harness and the protocol are built (decision 26),
+and the run has not happened. Agent-to-agent negotiation. Any LLM call anywhere.
 More than seven scope kinds or six operations. More than the eight MCP tools.
 And, per decision 1, plan or task generation of any kind.
