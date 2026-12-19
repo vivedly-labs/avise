@@ -29,6 +29,22 @@ const OPERATIONS_LIST = OPERATIONS.join(' | ');
 const EXAMPLE = 'file:src/payments/index.ts=MODIFY';
 
 /**
+ * Strips trailing slashes without a regular expression.
+ *
+ * `/\/+$/` is quadratic on a run of slashes, which CodeQL reports as
+ * js/polynomial-redos. The keys reaching normalizeKey come from whatever an
+ * agent passed to declare_intent, so this is attacker-reachable input rather
+ * than an operator flag. Deliberately a second copy of the helper in
+ * @avise/server rather than an import: core stays dependency-free, which is
+ * what makes its determinism claim defensible. 0x2f is '/'.
+ */
+function withoutTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return value.slice(0, end);
+}
+
+/**
  * Canonicalizes the key half of a scope so that two agents who wrote the same
  * target differently still collide. Deliberately conservative: it only removes
  * notation that cannot carry meaning.
@@ -39,11 +55,11 @@ function normalizeKey(kind: ScopeKind, key: string): string {
     k = k.replace(/\\/g, '/');
     k = k.replace(/\/{2,}/g, '/');
     while (k.startsWith('./')) k = k.slice(2);
-    k = k.replace(/\/+$/, '');
+    k = withoutTrailingSlashes(k);
   } else if (kind === 'route') {
     // `GET /users/:id` and `get   /users/:id` are the same route.
     const m = /^([A-Za-z]+)\s+(\S.*)$/.exec(k);
-    if (m) k = `${m[1]!.toUpperCase()} ${m[2]!.replace(/\/+$/, '') || '/'}`;
+    if (m) k = `${m[1]!.toUpperCase()} ${withoutTrailingSlashes(m[2]!) || '/'}`;
   } else if (kind === 'dep') {
     k = k.toLowerCase();
   }

@@ -133,6 +133,59 @@ export const WIRE_METHODS: Readonly<Record<string, WireMethod>> = Object.freeze(
   getMission: { exposure: 'agent', readOnly: true },
   appendEvent: { exposure: 'agent', readOnly: false, actsAs: [{ kind: 'arg', index: 0 }] },
 
+  // --- the agent network
+  //
+  // Messaging, boundaries and hiring reach the wire because team mode is the
+  // case they exist for: an agent coordinating from another machine has to be
+  // able to say something to the fleet and be bound by the same rules as one
+  // sitting next to the ledger.
+  //
+  // Every one of them that names an agent names the caller. That is the whole
+  // of the identity rule here, and it is load-bearing in a way it is not for
+  // scopes: a forged `fromAgentId` puts words in another agent's mouth that a
+  // human then reads as theirs, and an `undeliveredFor` for somebody else is
+  // simply reading their mail.
+  agentsByName: { exposure: 'agent', readOnly: true },
+  sendMessage: {
+    exposure: 'agent',
+    readOnly: false,
+    actsAs: [{ kind: 'field', index: 0, field: 'fromAgentId' }],
+  },
+  undeliveredFor: { exposure: 'agent', readOnly: true, actsAs: [{ kind: 'arg', index: 0 }] },
+  /**
+   * The activity log, readable by any enrolled agent -- bodies included.
+   *
+   * This is deliberate and it is the same posture as `activeScopes`: a shared
+   * ledger is what team mode *is*, and the live view, the dashboard and the
+   * logs panel all render this. It is NOT a confidentiality boundary between
+   * teammates. Anyone you hand a join code to can read every message in the
+   * project, so hand it only to people you would give the repository to.
+   */
+  messages: { exposure: 'agent', readOnly: true },
+  markDelivered: { exposure: 'agent', readOnly: false, actsAs: [{ kind: 'arg', index: 1 }] },
+  /**
+   * An agent may set its own boundary and nobody else's.
+   *
+   * The ratchet that keeps a boundary from being widened lives in
+   * `AviseTools.declareBoundary`, which runs on whichever side serves the tool
+   * surface. A client driving this raw seam directly is not put through it --
+   * the same way `grantClaims` skips the verdict matrix. The seam trusts an
+   * enrolled agent to referee honestly and enforces only identity; it is not a
+   * sandbox around a hostile client.
+   */
+  setBoundary: {
+    exposure: 'agent',
+    readOnly: false,
+    actsAs: [{ kind: 'field', index: 0, field: 'agentId' }],
+  },
+  getBoundary: { exposure: 'agent', readOnly: true },
+  requestAgent: {
+    exposure: 'agent',
+    readOnly: false,
+    actsAs: [{ kind: 'field', index: 0, field: 'requestedBy' }],
+  },
+  pendingAgentRequests: { exposure: 'agent', readOnly: true },
+
   // --- never on the wire
   setAgentTokenHash: { exposure: 'never', readOnly: false, whyNever: CREDENTIAL_STORE_NOTE },
   agentIdForTokenHash: { exposure: 'never', readOnly: true, whyNever: CREDENTIAL_STORE_NOTE },
