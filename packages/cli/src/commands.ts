@@ -1,4 +1,5 @@
 import { SCOPE_KINDS, ScopeParseError, formatDuration, parseScope } from '@avise/core';
+import { AVISE_INTENT_TRAILER } from '@avise/hooks';
 import type { Ledger } from '@avise/ledger';
 import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
@@ -14,6 +15,14 @@ import { plainUi, type Ui } from './ui/index.js';
 export interface CommandOutput {
   text: string;
   code: number;
+  /**
+   * Diagnostics, which go to stderr rather than stdout.
+   *
+   * Added for `avise intent`, whose output is substituted straight into a
+   * commit message by a hook. An explanation landing on stdout there would
+   * be committed verbatim, so the two streams have to be separable.
+   */
+  stderr?: string;
 }
 
 // ------------------------------------------------------------------- status
@@ -731,4 +740,66 @@ export function missionSet(
 export function normalizeScopeArg(raw: string): string {
   const scope = parseScope(raw.includes('=') ? raw : `${raw}=READ`);
   return scope.normKey;
+}
+
+// ------------------------------------------------------------------- intent
+
+export interface IntentOptions {
+  /** The agent whose open intent is wanted. */
+  agent: string;
+  /**
+   * Print the full `Avise-Intent: <id>` trailer rather than the bare id.
+   *
+   * What the `prepare-commit-msg` hook asks for, so the key is spelled in one
+   * place. A hook that built the trailer itself would be a second definition
+   * of the key, and the one that drifts is always the one nobody reads.
+   */
+  trailer?: boolean;
+}
+
+/**
+ * The intent an agent is currently working under.
+ *
+ * Exists so that the commit hook does not have to guess. The alternative was
+ * an `AVISE_INTENT_ID` the agent exports and keeps in step by hand, which is a
+ * second copy of a fact the ledger already holds -- and a stale copy would
+ * stamp a commit with the id of work that finished an hour ago, which is worse
+ * than no trailer at all.
+ *
+ * Exit codes carry the answer, because the only caller is a shell script:
+ *
+ *   0  an open intent was found; its id is the only thing on stdout
+ *   1  no such agent, or no open intent
+ *
+ * Nothing is printed to stdout in the failure case. The hook substitutes this
+ * straight into a trailer, and an error message landing in a commit message is
+ * exactly the kind of mess a hook must never make.
+ */
+export function intent(ledger: Ledger, opts: IntentOptions): CommandOutput {
+  const agent = ledger.getAgent(opts.agent);
+  if (!agent) {
+    return { code: 1, text: '', stderr: `avise: no agent registered with id ${opts.agent}` };
+  }
+
+  // The newest open intent. An agent with several has most recently declared
+  // the one it is working in; stamping the oldest would attribute a commit to
+  // whatever it started first and never closed.
+  const open = ledger
+    .openIntents()
+    .filter((i) => i.agentId === agent.id)
+    .sort((a, b) => b.createdAt - a.createdAt);
+
+  const newest = open[0];
+  if (newest === undefined) {
+    return {
+      code: 1,
+      text: '',
+      stderr: `avise: ${agent.name} has no open intent`,
+    };
+  }
+
+  return {
+    code: 0,
+    text: opts.trailer === true ? `${AVISE_INTENT_TRAILER}: ${newest.id}` : newest.id,
+  };
 }

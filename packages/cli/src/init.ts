@@ -13,7 +13,13 @@ import {
   writeIfChanged,
   type Change,
 } from './fsutil.js';
-import { CLAUDE_HOOK_SETTINGS, PRE_COMMIT_HOOK, installClaudeHook, installPreCommitHook } from './hooks.js';
+import {
+  CLAUDE_HOOK_SETTINGS,
+  PRE_COMMIT_HOOK,
+  installClaudeHook,
+  installPreCommitHook,
+  installPrepareCommitMsgHook,
+} from './hooks.js';
 
 export interface InitOptions {
   cwd?: string;
@@ -158,6 +164,7 @@ export function init(opts: InitOptions = {}): InitResult {
   if (opts.strict === true) {
     changes.push(installClaudeHook(repoRoot));
     changes.push(installPreCommitHook(repoRoot));
+    changes.push(installPrepareCommitMsgHook(repoRoot));
   }
 
   const noop = changes.every((c) => c.kind === 'unchanged' || c.kind === 'skipped');

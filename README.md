@@ -489,6 +489,30 @@ That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
 `pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
 honours `AVISE_SKIP=1` so a human is never trapped.
 
+`--strict` also installs a `prepare-commit-msg` hook, which records the intent
+a commit was made under as a git trailer:
+
+```
+Avise-Intent: 0e749f9d-f2ad-4d6c-b5ec-d0fb6afc4913
+```
+
+The ledger is local state and gitignored, so without this the coordination
+record is gone the moment somebody clones fresh. The trailer puts it in history
+permanently, readable with nothing but git:
+
+```bash
+git log --grep="Avise-Intent" --format="%h %s %(trailers:key=Avise-Intent)"
+```
+
+It never fails a commit, says nothing when there is nothing to record — a human
+committing, or an agent that has declared nothing — and lets `git
+interpret-trailers` place the line, so `Signed-off-by` survives beside it and a
+rebase does not stack a second copy. `AVISE_SKIP=1` suppresses it as well: one
+variable, one meaning, which is that avise stays out of this commit entirely.
+
+`avise intent --agent <id>` is what the hook asks; it prints the agent’s open
+intent, or exits 1 with nothing on stdout.
+
 ## Policy
 
 Optional, at `.avise/policy.toml`:

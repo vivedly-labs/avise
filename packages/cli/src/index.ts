@@ -1,6 +1,7 @@
 export {
   arbitrate,
   doctor,
+  intent,
   guard,
   missionSet,
   missionShow,
@@ -11,6 +12,7 @@ export {
   type CommandOutput,
   type DoctorOptions,
   type GuardOptions,
+  type IntentOptions,
   type WhoOptions,
 } from './commands.js';
 export { init, renderInit, serverEntry, type InitOptions, type InitResult } from './init.js';
@@ -43,6 +45,10 @@ export {
   type RelayProbeOptions,
 } from './relay-doctor.js';
 export { AGENT_PROBES, detectAgents, type DetectedAgent } from './detect.js';
-export { installClaudeHook, installPreCommitHook } from './hooks.js';
+export {
+  installClaudeHook,
+  installPreCommitHook,
+  installPrepareCommitMsgHook,
+} from './hooks.js';
 export { AVISE_MD, INCLUDE_LINE } from './avise-md.js';
 export type { Change } from './fsutil.js';

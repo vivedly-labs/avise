@@ -3,7 +3,7 @@ import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
+import { arbitrate, doctor, guard, intent, missionSet, missionShow, status, who } from './commands.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
@@ -52,6 +52,7 @@ Usage:
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise intent --agent <id> [--trailer]      the open intent that agent is working under
   avise who <path|kind:key> [--json]         who holds this file or scope right now
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
@@ -187,6 +188,7 @@ try {
       db: { type: 'string' },
       strict: { type: 'boolean', default: false },
       agent: { type: 'string' },
+      trailer: { type: 'boolean' },
       file: { type: 'string' },
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
@@ -263,9 +265,19 @@ function withLedger<T>(fn: (ledger: Ledger) => T): T {
   }
 }
 
-function emit(result: { text: string; code: number }): never {
-  const stream = result.code === 0 ? process.stdout : process.stderr;
-  stream.write(`${result.text}\n`);
+function emit(result: { text: string; code: number; stderr?: string }): never {
+  // Diagnostics go to stderr whatever the exit code, and an empty `text` is
+  // printed as nothing at all rather than as a blank line. Both are for
+  // `avise intent`, whose stdout a commit hook substitutes straight into a
+  // message: a stray newline there becomes a trailing blank line in every
+  // commit, and an explanation becomes part of the commit itself.
+  if (result.stderr !== undefined && result.stderr !== '') {
+    process.stderr.write(`${result.stderr}\n`);
+  }
+  if (result.text !== '') {
+    const stream = result.code === 0 ? process.stdout : process.stderr;
+    stream.write(`${result.text}\n`);
+  }
   process.exit(result.code);
 }
 
@@ -678,6 +690,24 @@ switch (command) {
     } else {
       fail(`unknown mission subcommand "${sub}"`, 'Use: avise mission show | avise mission set');
     }
+    break;
+  }
+
+  case 'intent': {
+    if (values.agent === undefined) {
+      fail(
+        'intent needs --agent <id>',
+        'avise intent --agent <agent-id> [--trailer]',
+      );
+    }
+    emit(
+      withLedger((ledger) =>
+        intent(ledger, {
+          agent: values.agent as string,
+          ...(values.trailer === true ? { trailer: true } : {}),
+        }),
+      ),
+    );
     break;
   }
 
