@@ -631,6 +631,8 @@ the latest commit.
 - [`docs/org-migration-runbook.md`](docs/org-migration-runbook.md) — moving to a
   GitHub organization, licensing, and publishing
 - [`SECURITY.md`](SECURITY.md) — reporting a vulnerability, and what is in scope
+- [`docs/adopters.md`](docs/adopters.md) — who runs avise; add yourself with a
+  one-row pull request, no issue needed
 
 ## License
 

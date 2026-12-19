@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
 import { detectAgents } from './detect.js';
 import { init, renderInit } from './init.js';
 
@@ -428,6 +428,187 @@ test('guard normalizes Windows separators to the scope key form', async () => {
   }
 });
 
+// ---------------------------------------------------------------------- who
+
+test('who names the holder, its operation, the time left and its intent', async () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+
+    const free = who(ledger, { target: 'src/payments/index.ts', repoRoot: r.dir, cwd: r.dir });
+    assert.equal(free.code, 0);
+    assert.match(free.text, /^FREE {2}file:src\/payments\/index\.ts\n/);
+    assert.match(free.text, /Nobody holds it/);
+
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const intent = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['file:src/payments/index.ts=MODIFY'],
+    });
+    await tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: ['file:src/payments/index.ts=MODIFY'],
+      lease_seconds: 1800,
+    });
+
+    // Relative, ./-relative and absolute all name the same scope, as with guard.
+    const targets = [
+      'src/payments/index.ts',
+      './src/payments/index.ts',
+      join(r.dir, 'src', 'payments', 'index.ts'),
+    ];
+    for (const target of targets) {
+      const out = who(ledger, { target, repoRoot: r.dir, cwd: r.dir });
+      assert.equal(out.code, 0, target);
+      assert.match(out.text, /^HELD {2}file:src\/payments\/index\.ts\n/, target);
+      assert.match(out.text, /agent_a holds it: MODIFY, \d+m left/, target);
+      assert.match(out.text, /Their intent: "add retry wrapper to payment failures"/, target);
+    }
+
+    // A relative path is read from where the command runs, not from the repo root.
+    const fromSubdir = who(ledger, {
+      target: 'index.ts',
+      repoRoot: r.dir,
+      cwd: join(r.dir, 'src', 'payments'),
+    });
+    assert.match(fromSubdir.text, /^HELD {2}file:src\/payments\/index\.ts\n/);
+
+    // A prefix that is not a scope kind is part of a file name.
+    const odd = who(ledger, { target: 'nope:x', repoRoot: r.dir, cwd: r.dir });
+    assert.equal(odd.code, 0);
+    assert.match(odd.text, /^FREE {2}file:nope:x\n/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('who takes a kind:key as written, and answers in JSON on request', async () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intent = await tools.declareIntent({
+      agent_id: b,
+      summary: 'extend PaymentService with refunds',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    await tools.claimScope({
+      agent_id: b,
+      intent_id: intent.data.intent_id,
+      scopes: ['symbol:PaymentService=EXTEND'],
+      lease_seconds: 600,
+    });
+
+    const text = who(ledger, { target: 'symbol:PaymentService', repoRoot: r.dir, cwd: r.dir });
+    assert.match(text.text, /^HELD {2}symbol:PaymentService\n/);
+    assert.match(text.text, /agent_b holds it: EXTEND/);
+
+    // A whole scope copied from a claim or a guard denial finds the same holder.
+    const copied = who(ledger, {
+      target: 'symbol:PaymentService=EXTEND',
+      repoRoot: r.dir,
+      cwd: r.dir,
+    });
+    assert.match(copied.text, /^HELD {2}symbol:PaymentService\n/);
+
+    const now = Date.now();
+    const held = who(ledger, {
+      target: 'symbol:PaymentService',
+      repoRoot: r.dir,
+      cwd: r.dir,
+      now,
+      json: true,
+    });
+    assert.equal(held.code, 0);
+    const doc = JSON.parse(held.text) as {
+      scope: string;
+      now: number;
+      holders: Array<Record<string, unknown>>;
+    };
+    assert.equal(doc.scope, 'symbol:PaymentService');
+    assert.equal(doc.now, now);
+    assert.equal(doc.holders.length, 1);
+    const h = doc.holders[0]!;
+    assert.deepEqual(Object.keys(h).sort(), [
+      'agentId',
+      'agentName',
+      'expiresAt',
+      'grantedAt',
+      'intentId',
+      'intentSummary',
+      'operation',
+    ]);
+    assert.equal(h['agentName'], 'agent_b');
+    assert.equal(h['operation'], 'EXTEND');
+    assert.equal(h['intentSummary'], 'extend PaymentService with refunds');
+    assert.ok((h['expiresAt'] as number) > now);
+
+    const free = who(ledger, { target: 'route:GET /x', repoRoot: r.dir, cwd: r.dir, json: true });
+    assert.deepEqual((JSON.parse(free.text) as { holders: unknown[] }).holders, []);
+
+    // A known kind with nothing after it is a usage error, not a stack trace.
+    const empty = who(ledger, { target: 'symbol:', repoRoot: r.dir, cwd: r.dir });
+    assert.equal(empty.code, 2);
+    assert.match(empty.text, /scope key is empty/);
+    assert.equal(who(ledger, { target: '  ', repoRoot: r.dir, cwd: r.dir }).code, 2);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('avise who with no target is a usage error', () => {
+  for (const args of [['who'], ['who', ''], ['who', 'a', 'b']]) {
+    const res = runCli(args);
+    assert.equal(res.status, 2, args.join(' '));
+    assert.match(res.stderr, /avise who /, args.join(' '));
+  }
+});
+
+test('avise who --json, run from a subdirectory, finds the claim on that file', async () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const intent = await tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper',
+      scopes: ['file:src/payments/index.ts=MODIFY'],
+    });
+    await tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: ['file:src/payments/index.ts=MODIFY'],
+      lease_seconds: 1800,
+    });
+    ledger.close();
+    const sub = join(r.dir, 'src', 'payments');
+    mkdirSync(sub, { recursive: true });
+
+    const res = runCli(['who', 'index.ts', '--json', '--db', join(r.dir, '.avise', 'ledger.db')], {
+      cwd: sub,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const doc = JSON.parse(res.stdout) as { scope: string; holders: Array<{ agentName: string }> };
+    assert.equal(doc.scope, 'file:src/payments/index.ts');
+    assert.deepEqual(
+      doc.holders.map((h) => h.agentName),
+      ['agent_a'],
+    );
+  } finally {
+    r.dispose();
+  }
+});
+
 // ---------------------------------------------------------------- arbitrate
 
 test('arbitrate closes a conflict and is explicit that it does not move the lease', async () => {
@@ -632,9 +813,16 @@ test('avise mission set and show round-trip, and supersede keeps history', () =>
  * Nothing short of running the process can catch that -- argument dispatch and
  * the exit code ARE the behaviour here.
  */
-function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runCli(
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+): { status: number | null; stdout: string; stderr: string } {
   const entry = fileURLToPath(new URL('./bin.js', import.meta.url));
-  const r = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [entry, ...args], {
+    encoding: 'utf8',
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+  });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 

@@ -71,6 +71,23 @@ for (const label of labels) {
   }
 }
 
+// Request two entries so a second path disqualifies the PR even if the
+// event is stale. A rename away from another path also changes that path.
+if (pr.changed_files === 1 && Number.isSafeInteger(pr.number) && repo) {
+  try {
+    const files = JSON.parse(execFileSync('gh', [
+      'api', `/repos/${repo}/pulls/${pr.number}/files?per_page=2`,
+      '--jq', 'map({filename, status})',
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    if (Array.isArray(files) && files.length === 1 &&
+        files[0].filename === 'docs/adopters.md' && files[0].status === 'modified') {
+      pass('only docs/adopters.md changed; exempt.');
+    }
+  } catch {
+    console.warn('Could not verify an adopters-only edit. Checking the issue link.');
+  }
+}
+
 // ---------------------------------------------------- the actual requirement
 
 // Strip fenced code and HTML comments: the pull request template ships with a
