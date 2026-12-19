@@ -41,6 +41,16 @@ const LABELS = [
   ['release', '5319e7', 'A version bump and publication, not a change'],
   ['lgtm', '0e8a16', 'Advisory: a maintainer likes it. Not an approval'],
   ['dependencies', '0366d6', 'Dependency or action version bump'],
+  // lifecycle.yml applies the first two and exempts the rest from going stale;
+  // governance-drift.yml files its issue with lifecycle/frozen and
+  // priority/important-soon, and `gh issue create` fails on a label that does
+  // not exist. Same colours and wording as the runbook's taxonomy (step 24).
+  ['lifecycle/stale', 'eeeeee', 'No activity for 90 days'],
+  ['lifecycle/rotten', 'dddddd', 'No activity for 120 days'],
+  ['lifecycle/frozen', '0052cc', 'Never auto-close this'],
+  ['priority/critical-urgent', 'b60205', 'Drop other work'],
+  ['priority/important-soon', 'd93f0b', 'Must ship this cycle'],
+  ['triage/accepted', '0e8a16', 'A maintainer has agreed this is real'],
   ['area/core', 'c5def5', 'packages/core — the pure referee'],
   ['area/ledger', 'c5def5', 'packages/ledger — SQLite persistence'],
   ['area/server', 'c5def5', 'packages/server — the MCP server'],
