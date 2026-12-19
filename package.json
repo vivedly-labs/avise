@@ -11,7 +11,8 @@
   ],
   "scripts": {
     "build": "npm run build -w @avise/core && npm run build -w @avise/ledger && npm run build -w @avise/hooks && npm run build -w @avise/server && npm run build -w @avise/dash && npm run build -w @avise/cli",
-    "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:integration",
+    "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:github-scripts && npm run test:integration",
+    "test:github-scripts": "node --test scripts/github/user-request-report.test.mjs",
     "test:integration": "node --test test/integration/dist/*.test.js",
     "pretest:integration": "tsc -p test/integration/tsconfig.json",
     "clean": "node scripts/clean.mjs",

@@ -3,6 +3,9 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/vivedly-labs/avise/security/advisories/new
     about: Report privately. Please do not open a public issue.
+  - name: Who uses avise
+    url: https://github.com/vivedly-labs/avise/blob/main/docs/adopters.md
+    about: A list anyone can add themselves to, and leave, in one pull request.
   - name: How to claim an issue
     url: https://github.com/vivedly-labs/avise/blob/main/CONTRIBUTING.md
     about: Comment /assign on any open issue to take it.

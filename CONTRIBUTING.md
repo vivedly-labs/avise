@@ -49,9 +49,26 @@ message. A pull request title is not a place reasoning fits.
 | Something is broken | **Bug report** |
 | Something should exist, inside the current surface | **Feature request** |
 | It needs a new MCP tool, scope kind, operation, or dependency | **Design change** |
+| You run avise and it got in your way | **User request** |
 
 Once it exists, anyone can claim it with `/assign` — see **Claiming work**
 above. You do not have to be the person who opened it.
+
+The last row is the one that needs the least of you. **User request** asks three
+questions — what you installed avise to fix, what you turned off, and what you
+wanted instead — and only the first is required. No version, no repro, no
+invariant checkboxes. If you are not sure which template fits, that is the
+right answer: a maintainer can ask for the rest in a comment, and by then there
+is a conversation to ask inside of.
+
+Those arrive labelled `from-user`, which is not decoration. It is what
+[`CHANGELOG.md`](CHANGELOG.md) uses to decide that an entry owes somebody
+credit, and what `scripts/github/user-requests.mjs` counts so that the oldest
+unanswered request stays visible:
+
+```sh
+node scripts/github/user-requests.mjs
+```
 
 **Three exemptions, and they are the whole list:**
 
@@ -63,6 +80,31 @@ above. You do not have to be the person who opened it.
 - **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
   link, a wrong word. If you find yourself reaching for it often, the threshold
   is wrong and that is worth an issue of its own.
+
+Adding your own row to [`docs/adopters.md`](docs/adopters.md) is the third kind:
+open the pull request, and a maintainer adds the label. Saying that you use
+avise should not require filing an issue about yourself first.
+
+## Credit for asking
+
+If a change exists because you asked for it, the changelog entry names you.
+
+The generated GitHub release notes credit whoever wrote the code, which leaves
+the person whose report caused the change appearing nowhere. So
+[`CHANGELOG.md`](CHANGELOG.md) carries one rule on top of Keep a Changelog: an
+entry that closes a `from-user` issue names its author, by the name they chose.
+
+```md
+### Added
+- `avise guard --explain <path>` says why a write there would be refused,
+  before it bites. Asked for by @octocat (#123).
+```
+
+The edges — handle or plain name, what happens when the fix is nothing like
+what was suggested, when not to credit at all — are written down in that file
+rather than here, because that is where somebody writing an entry is already
+looking. If you would rather not be named, say so on the issue and you will
+not be.
 
 ## Who reviews it
 
