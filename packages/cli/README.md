@@ -9,6 +9,20 @@ npm install -g @avise/cli
 avise --help
 ```
 
+Saved launch setups can also be managed without opening the live view:
+
+```bash
+avise setups                         # list setups, newest use first
+avise setups show "backend refactorer"
+avise setups rename "backend" "backend refactorer"
+avise setups remove "old reviewer"
+avise setups --json                   # validated data for scripts and tools
+```
+
+`remove` accepts `rm` as an alias. Setup names are case-insensitive, and
+renaming keeps the setup's launch history and stable id. Changes are written
+atomically to `.avise/agents.json`.
+
 ## Requirements
 
 Node 22.13.0 or newer, and nothing else. No compiler, no Python, no install

@@ -9,6 +9,9 @@ export {
 export type { ReadOnlyLedger } from './readonly.js';
 export type {
   Agent,
+  AgentBoundary,
+  AgentRequestRow,
+  MessageRow,
   ClaimRow,
   ConflictRow,
   DeniedClaim,
