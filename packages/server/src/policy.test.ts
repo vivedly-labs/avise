@@ -150,3 +150,23 @@ test('the thirteen referee operations are reachable by name and advertised to cl
     ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary'],
   );
 });
+
+test('max_concurrent_claims is read from [limits], and a bad value is reported', () => {
+  const good = parsePolicyToml('[limits]\nmax_concurrent_claims = 12\n', 'p.toml');
+  assert.equal(good.maxConcurrentClaims, 12);
+  assert.deepEqual(good.warnings, [], '[limits] is a known section');
+
+  // A typo must not silently become "no limit": that is the one failure mode
+  // where the guardrail is gone and nothing says so.
+  const bad = parsePolicyToml('[limits]\nmax_concurrent_claims = "lots"\n', 'p.toml');
+  assert.equal(bad.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims);
+  assert.match(bad.warnings.join('\n'), /max_concurrent_claims must be a positive integer/);
+
+  const zero = parsePolicyToml('[limits]\nmax_concurrent_claims = 0\n', 'p.toml');
+  assert.equal(zero.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims, 'zero would block all work');
+  assert.match(zero.warnings.join('\n'), /positive integer/);
+
+  const fractional = parsePolicyToml('[limits]\nmax_concurrent_claims = 0.5\n', 'p.toml');
+  assert.equal(fractional.maxConcurrentClaims, DEFAULT_POLICY.maxConcurrentClaims);
+  assert.match(fractional.warnings.join('\n'), /positive integer/);
+});

@@ -319,6 +319,7 @@ export class AviseTools {
    */
   readonly ledger: LedgerBackend;
   readonly policy: Policy;
+  #claimQueues = new Map<string, Promise<void>>();
 
   constructor(
     ledger: LedgerBackend,
@@ -338,6 +339,23 @@ export class AviseTools {
     }
     await this.ledger.touchAgent(agentId);
     return { id: agent.id, name: agent.name };
+  }
+
+  /** Serialize a single agent's read-budget-grant sequence in this server. */
+  async #withClaimQueue<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.#claimQueues.get(agentId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#claimQueues.set(agentId, current);
+    if (previous !== undefined) await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.#claimQueues.get(agentId) === current) this.#claimQueues.delete(agentId);
+    }
   }
 
   /** Maps a core verdict to the tool vocabulary, honouring `on_block`. */
@@ -531,88 +549,120 @@ export class AviseTools {
       );
     }
 
-    // The boundary is checked here, on the grant path, and not only when the
-    // intent was declared. Declaring is cheap talk; this is the call that
-    // hands out permission, so this is the call that has to be able to say
-    // no. Checking only at declare_intent would leave claim_scope as a way
-    // round it for anyone who declared before a boundary was set.
-    const boundary = await this.ledger.getBoundary(agent.id);
-    const { inside, refused } = checkScopes(boundary, scopes);
-    if (refused.length > 0) {
-      await this.ledger.appendEvent(agent.id, 'boundary.refused', {
-        intentId: intent.id,
-        scopes: refused.map((r) => r.scope.raw),
-        rules: refused.map((r) => r.verdict.rule),
-      });
-    }
-    const outOfBounds = refused.map((r) => ({ scope: r.scope.raw, reason: r.verdict.reason }));
+    return this.#withClaimQueue(agent.id, async () => {
+      // The boundary is checked here, on the grant path, and not only when the
+      // intent was declared. Declaring is cheap talk; this is the call that
+      // hands out permission, so this is the call that has to be able to say
+      // no. Checking only at declare_intent would leave claim_scope as a way
+      // round it for anyone who declared before a boundary was set.
+      const boundary = await this.ledger.getBoundary(agent.id);
+      const { inside, refused } = checkScopes(boundary, scopes);
+      if (refused.length > 0) {
+        await this.ledger.appendEvent(agent.id, 'boundary.refused', {
+          intentId: intent.id,
+          scopes: refused.map((r) => r.scope.raw),
+          rules: refused.map((r) => r.verdict.rule),
+        });
+      }
+      const outOfBounds = refused.map((r) => ({ scope: r.scope.raw, reason: r.verdict.reason }));
 
-    const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
-    const granted =
-      inside.length === 0
-        ? { claimed: [], denied: [] }
-        : await this.ledger.grantClaims({
-            agentId: agent.id,
-            intentId: intent.id,
-            scopes: inside,
-            leaseSeconds,
-          });
-
-    const claimed = granted.claimed.map((c) => c.raw);
-    const denied = granted.denied.map((d) => ({
-      scope: d.scope,
-      holder: d.holder,
-      expires_at: d.expiresAt,
-    }));
-    const expiresAt = granted.claimed[0]?.expiresAt ?? null;
-    const now = await this.ledger.now();
-
-    const blocks: string[] = [];
-    if (claimed.length > 0) {
-      blocks.push(
-        `CLAIMED  ${claimed.length} scope${claimed.length === 1 ? '' : 's'} for ${formatDuration(leaseSeconds * 1000)}\n\n` +
-          claimed.map((s) => `    ${s}`).join('\n') +
-          `\n\n  Lease expires in ${formatDuration(leaseSeconds * 1000)}. ` +
-          'Call announce_done when you finish, or claim_scope again to extend.',
+      // --- the blast-radius budget
+      //
+      // Checked here rather than in `grantClaims` because the cap is policy,
+      // and the ledger does not read policy: it persists what it is told. A
+      // limit enforced in the ledger would also be invisible to the agent,
+      // which gets a refusal it cannot act on.
+      //
+      // Scopes already held are counted in, and re-claiming one the agent
+      // already holds is free: extending a lease is how a long task stays
+      // honest, and a cap that punished extension would push agents into
+      // letting leases lapse instead, which is the opposite of the point.
+      const alreadyHeld = await this.ledger.activeScopes();
+      const mine = new Set(
+        alreadyHeld.filter((h) => h.agentId === agent.id).map((h) => h.scope.normKey),
       );
-    }
-    if (denied.length > 0) {
-      blocks.push(
-        `DENIED  ${denied.length} scope${denied.length === 1 ? '' : 's'} already held by another agent\n\n` +
-          denied
-            .map(
-              (d) =>
-                `    ${d.scope}\n      held by ${d.holder}, lease expires in ${formatDuration(d.expires_at - now)}\n      query_scope("${d.scope.split('=')[0]}") to see their plan`,
-            )
-            .join('\n') +
-          '\n\n  Do NOT write to a denied scope.',
-      );
-    }
-    if (outOfBounds.length > 0) {
-      // Spelled out as its own block, never mixed in with DENIED. The two
-      // look alike and the correct response is opposite: a denied scope is
-      // held by somebody and clears when they finish, while an out-of-bounds
-      // scope will never clear, because nothing is holding it. An agent that
-      // confuses them waits forever for a lease that does not exist.
-      blocks.push(
-        `OUT OF BOUNDS  ${outOfBounds.length} scope${outOfBounds.length === 1 ? '' : 's'} your role does not cover\n\n` +
-          outOfBounds.map((o) => `    ${o.scope}\n      ${o.reason}`).join('\n') +
-          '\n\n  This is not a conflict. Waiting will not clear it, and no retry will ' +
-          'change it. Hand this work to an agent whose role covers it, or ask the human.',
-      );
-    }
-    if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
+      const after = new Set(mine);
+      for (const scope of inside) after.add(scope.normKey);
+      const cap = this.policy.maxConcurrentClaims;
+      if (after.size > cap) {
+        const adding = after.size - mine.size;
+        throw new ToolError(
+          `claim refused: ${adding} more scope${adding === 1 ? '' : 's'} would put you at ` +
+            `${after.size}, over the limit of ${cap} this repository allows one agent`,
+          `You already hold ${mine.size}. This is a budget, not a conflict -- no other ` +
+            'agent holds these scopes and waiting will not clear it. Release what you ' +
+            'have finished with by calling announce_done, claim a narrower set, or raise ' +
+            'max_concurrent_claims under [limits] in .avise/policy.toml.',
+        );
+      }
 
-    return {
-      data: {
-        claimed,
-        denied,
-        lease_seconds: leaseSeconds,
-        expires_at: expiresAt,
-        ...(outOfBounds.length > 0 ? { out_of_bounds: outOfBounds } : {}),
-      },
-      text: join(...blocks),
-    };
+      const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
+      const granted =
+        inside.length === 0
+          ? { claimed: [], denied: [] }
+          : await this.ledger.grantClaims({
+              agentId: agent.id,
+              intentId: intent.id,
+              scopes: inside,
+              leaseSeconds,
+            });
+
+      const claimed = granted.claimed.map((c) => c.raw);
+      const denied = granted.denied.map((d) => ({
+        scope: d.scope,
+        holder: d.holder,
+        expires_at: d.expiresAt,
+      }));
+      const expiresAt = granted.claimed[0]?.expiresAt ?? null;
+      const now = await this.ledger.now();
+
+      const blocks: string[] = [];
+      if (claimed.length > 0) {
+        blocks.push(
+          `CLAIMED  ${claimed.length} scope${claimed.length === 1 ? '' : 's'} for ${formatDuration(leaseSeconds * 1000)}\n\n` +
+            claimed.map((s) => `    ${s}`).join('\n') +
+            `\n\n  Lease expires in ${formatDuration(leaseSeconds * 1000)}. ` +
+            'Call announce_done when you finish, or claim_scope again to extend.',
+        );
+      }
+      if (denied.length > 0) {
+        blocks.push(
+          `DENIED  ${denied.length} scope${denied.length === 1 ? '' : 's'} already held by another agent\n\n` +
+            denied
+              .map(
+                (d) =>
+                  `    ${d.scope}\n      held by ${d.holder}, lease expires in ${formatDuration(d.expires_at - now)}\n      query_scope("${d.scope.split('=')[0]}") to see their plan`,
+              )
+              .join('\n') +
+            '\n\n  Do NOT write to a denied scope.',
+        );
+      }
+      if (outOfBounds.length > 0) {
+        // Spelled out as its own block, never mixed in with DENIED. The two
+        // look alike and the correct response is opposite: a denied scope is
+        // held by somebody and clears when they finish, while an out-of-bounds
+        // scope will never clear, because nothing is holding it. An agent that
+        // confuses them waits forever for a lease that does not exist.
+        blocks.push(
+          `OUT OF BOUNDS  ${outOfBounds.length} scope${outOfBounds.length === 1 ? '' : 's'} your role does not cover\n\n` +
+            outOfBounds.map((o) => `    ${o.scope}\n      ${o.reason}`).join('\n') +
+            '\n\n  This is not a conflict. Waiting will not clear it, and no retry will ' +
+            'change it. Hand this work to an agent whose role covers it, or ask the human.',
+        );
+      }
+      if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
+
+      return {
+        data: {
+          claimed,
+          denied,
+          lease_seconds: leaseSeconds,
+          expires_at: expiresAt,
+          ...(outOfBounds.length > 0 ? { out_of_bounds: outOfBounds } : {}),
+        },
+        text: join(...blocks),
+      };
+    });
   }
 
   // ------------------------------------------------------------ query_scope

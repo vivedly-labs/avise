@@ -499,11 +499,23 @@ first_claim_wins = true
 on_block         = "refuse"   # refuse | warn — "warn" makes everything advisory
 escalate_after   = 2
 
+[limits]
+max_concurrent_claims = 50   # the most scopes one agent may hold at once
+
 [overrides]
 "file:package-lock.json" = "warn"   # downgrade a noisy path
 ```
 
 `[overrides]` only ever downgrades a verdict. Nothing can raise one.
+
+`max_concurrent_claims` is a blast-radius budget. Nothing else caps how much
+of the repository one agent can take, and an agent that goes haywire and
+claims every path it can name locks everyone else out — the other agents then
+get `blocked` verdicts that are perfectly correct and completely useless,
+because the holder is not coming back. Going over it is refused as a *budget*,
+not as a conflict, so an agent does not sit waiting for a lease that will never
+be released. Re-claiming a scope already held is free, so extending a lease
+never counts against it.
 
 ## Two agents in two worktrees
 
