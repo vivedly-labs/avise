@@ -1,7 +1,7 @@
 {
   "name": "avise-vscode",
   "displayName": "avise",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "commonjs",
   "publisher": "vivedly-labs",
@@ -163,7 +163,7 @@
     "package": "npx --yes @vscode/vsce@^3 package --no-dependencies --out avise-vscode.vsix"
   },
   "devDependencies": {
-    "@avise/dash": "0.1.2",
+    "@avise/dash": "0.2.0",
     "@types/vscode": "^1.90.0"
   }
 }

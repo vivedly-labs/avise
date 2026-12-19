@@ -1603,7 +1603,7 @@ conversation.
 - @third-person — packages/cli, packages/hooks
 
 ## Design decisions
-Anything changing the 8 MCP tools, 9 scope kinds, 6 operations, the dependency
+Anything changing the 13 MCP tools, 9 scope kinds, 6 operations, the dependency
 allowlist, or core purity needs an accepted `design change` issue before any
 code. See docs/decisions.md.
 

@@ -27,6 +27,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Ledger } from '@avise/ledger';
 
+import type { BuiltInAgentRole } from './catalog.js';
 import { Session, type SessionOptions, type SessionState } from './session.js';
 import { availableRecipes, type Auth, type Recipe, type Trust } from './recipes.js';
 
@@ -46,6 +47,8 @@ export interface FleetOptions {
 
 export interface SpawnRequest {
   readonly recipe: Recipe;
+  /** The catalog role this agent is being hired for, if any. */
+  readonly role?: BuiltInAgentRole | null;
   readonly bin: string;
   readonly trust: Trust;
   /** Which credential the agent authenticates with. Defaults to inherit. */
@@ -129,6 +132,7 @@ export class Fleet {
       handle,
       name,
       recipe: req.recipe,
+      role: req.role ?? null,
       bin: req.bin,
       trust: req.trust,
       auth: req.auth ?? 'inherit',
@@ -164,6 +168,7 @@ export class Fleet {
   reconcile(ledger: Ledger): void {
     this.#bind(ledger);
     this.#reap(ledger);
+    this.#pumpMessages(ledger);
   }
 
   /**
@@ -190,7 +195,100 @@ export class Fleet {
       if (match !== undefined) {
         session.bindLedgerAgent(match.id);
         taken.add(match.id);
+        this.#seedBoundary(ledger, session, match.id);
       }
+    }
+  }
+
+  /**
+   * Write this agent's boundary the moment it registers.
+   *
+   * Seeded by avise rather than waited for from the agent, and the timing is
+   * the whole argument. An agent that is asked to declare its own boundary is
+   * unbounded until it gets round to it — and the window between registering
+   * and the first write is exactly where the overreach happens, because an
+   * eager agent's first instinct is to start. Seeding closes the window: the
+   * referee is already refusing out-of-role claims before the agent has
+   * finished reading its brief.
+   *
+   * The agent can still narrow this, and that is what its initialisation step
+   * does. It can never widen it, so seeding cannot be gamed by registering
+   * first and arguing later.
+   *
+   * Never fatal. A boundary that could not be written is worth a note in the
+   * pane; it is not worth refusing to run the agent over.
+   */
+  #seedBoundary(ledger: Ledger, session: Session, agentId: string): void {
+    const role = session.role;
+    if (role === null) return;
+    if (ledger.getBoundary(agentId) !== null) return;
+    try {
+      ledger.setBoundary({
+        agentId,
+        role: role.id,
+        summary: role.boundary.summary,
+        allow: role.boundary.allow,
+        deny: role.boundary.deny,
+        actions: role.boundary.actions,
+        source: 'seeded',
+      });
+      session.note(`boundary set: ${role.boundary.summary}`);
+    } catch (err) {
+      session.note(`could not set a boundary: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Carry the fleet's messages to the agents they are addressed to.
+   *
+   * This is the delivery half of the network, and it lives here because this
+   * is the only object that knows both halves: the ledger says a message
+   * exists, and the fleet owns the process that can be told about it.
+   *
+   * Only to an agent that is not mid-turn. Queuing a message behind a running
+   * turn would be harmless, but delivering it *into* one is not possible
+   * anyway — a turn is a closed process — and holding messages until the
+   * recipient is between turns means they arrive as their own prompt rather
+   * than at the tail of somebody else's.
+   *
+   * Everything is handed over in one prompt rather than one each, because
+   * three messages that arrive as three turns cost three times as much and
+   * the agent answers the first one without knowing the other two exist.
+   */
+  #pumpMessages(ledger: Ledger): void {
+    for (const session of this.#sessions) {
+      const agentId = session.ledgerAgentId;
+      if (agentId === null || session.busy || session.disposed) continue;
+      let waiting;
+      try {
+        waiting = ledger.undeliveredFor(agentId);
+      } catch {
+        continue;
+      }
+      if (waiting.length === 0) continue;
+
+      const named = waiting.map((m) => {
+        const from = ledger.getAgent(m.fromAgentId);
+        return {
+          from: from?.name ?? m.fromAgentId.slice(0, 8),
+          subject: m.subject,
+          body: m.body,
+          broadcast: m.toAgentId === null,
+        };
+      });
+      session.deliver(named);
+      for (const m of waiting) {
+        try {
+          ledger.markDelivered(m.id, agentId);
+        } catch {
+          // Delivered but unmarked would repeat forever, so this failing is
+          // worth noticing; it is not worth stopping the other sessions.
+        }
+      }
+      this.#onNotice?.(
+        `${session.name} received ${named.length} message${named.length === 1 ? '' : 's'} from the fleet.`,
+        'ok',
+      );
     }
   }
 

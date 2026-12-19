@@ -25,6 +25,20 @@ export const EVENT_TYPES = [
   'process.started',
   'process.exited',
   'process.reaped',
+  // The supervised network. Every message between two agents is a row in
+  // `messages` *and* an event here, because the two answer different
+  // questions: the table answers "what is in this agent's inbox", and the log
+  // answers "what did this fleet say to itself, in order, while it worked".
+  // Only the second survives a message being read and forgotten.
+  'message.sent',
+  'message.delivered',
+  'message.blocked',
+  // An agent's reach, fixed when it joins and checked on every claim.
+  'boundary.set',
+  'boundary.refused',
+  // An agent asking for a colleague, and the fleet answering.
+  'agent.requested',
+  'agent.request.decided',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];

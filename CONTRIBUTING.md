@@ -61,8 +61,9 @@ above. You do not have to be the person who opened it.
 - **`release/*` branches.** A release publishes changes that were each already
   reviewed; it is not itself a change.
 - **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
-  link, a wrong word. If you find yourself reaching for it often, the threshold
-  is wrong and that is worth an issue of its own.
+  link, a wrong word, or adding or removing your own row in
+  [`docs/adopters.md`](docs/adopters.md). If you find yourself reaching for it
+  often, the threshold is wrong and that is worth an issue of its own.
 
 ## Who reviews it
 
@@ -138,7 +139,7 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
   `packages/server`. Everything else is Node's standard library, the ledger
   included: it is SQLite through `node:sqlite`. No native module, so a plain
   `npm install -g` needs no install script and no flag.
-- Exactly 8 MCP tools, 9 scope kinds, 6 operations, and 5 contract shapes.
+- Exactly 13 MCP tools, 9 scope kinds, 6 operations, and 5 contract shapes.
   Adding one is a design change: open an issue first.
 - Under-block rather than over-block. An uncertain verdict returns `warn`,
   never `block`. A false positive makes people uninstall the tool. The

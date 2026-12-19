@@ -296,7 +296,7 @@ sibling of `local.ts` and does not have to be in this repository.
 | the deterministic referee | orchestration and planning |
 | the `LedgerBackend` interface | hosted multi-tenant backend |
 | the local SQLite implementation | auth, billing, dashboard, retention |
-| the 8 tools, 9 scope kinds, 6 operations | everything above the API |
+| the 13 tools, 9 scope kinds, 6 operations | everything above the API |
 
 **The risk is not licensing, it is decision 1.** A commercial layer will want to
 generate, decompose and assign work, because that is where the money appears to

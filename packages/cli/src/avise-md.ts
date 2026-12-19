@@ -35,13 +35,16 @@ declare_intent({
 })
 \`\`\`
 
-## Declaring a shape
+## Declaring a shape (core library only)
+
+These are examples for the core parser. Until #72 lands, send only operation scopes to the server.
 
 When you are *introducing* a name rather than editing one, say what shape it
 has. \`contract\`, \`error\` and \`config\` take \`kind:identifier=SHAPE\` in place of
 an operation — \`number\` \`string\` \`bool\` \`enum(a,b,c)\` \`code(nnn)\`.
 
 \`\`\`
+// Future API example
 declare_intent({
   summary: "make payment retries configurable",
   scopes: ["contract:PaymentConfig.retryCount=number", "config:FEATURE_RETRY=bool"]
@@ -62,6 +65,24 @@ ever warns: two similar names are often two real things.
 Pick the narrowest scope that covers your change. If \`declare_intent\` blocks
 you, \`query_scope\` shows the other agent's plan — narrow it, adopt their
 shape, or wait for their lease to expire.
+
+## Talking to the other agents
+
+You do not have to route everything through the developer.
+
+- \`read_messages\` — your inbox. Check it when you start, when you finish a
+  step, and before you wait for anything.
+- \`send_message\` — hand over a result, ask the agent who knows, or report a
+  blocker. Address it by the other agent's registered name; omit \`to\` to
+  tell everyone. Every message is logged and a human can read it.
+
+## Your boundary
+
+\`get_boundary\` says what your role may touch and may do. It is checked on
+every \`claim_scope\`, so a scope outside it is refused however reasonable the
+work seems. That is **not** a conflict: nobody holds it and waiting will not
+clear it, so hand that part over by message. \`declare_boundary\` can narrow
+your own boundary; nothing you call can widen it.
 `;
 
 /** The include line appended to CLAUDE.md / AGENTS.md if either exists. */

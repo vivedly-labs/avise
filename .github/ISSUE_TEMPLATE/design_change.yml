@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        avise has deliberate limits: 8 MCP tools, 9 scope kinds, 6 operations,
+        avise has deliberate limits: 13 MCP tools, 9 scope kinds, 6 operations,
         and two runtime dependencies. Several things are recorded as explicitly
         out of scope in [`docs/decisions.md`](../../docs/decisions.md).
 

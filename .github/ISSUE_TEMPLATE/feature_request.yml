@@ -9,7 +9,7 @@ body:
 
         If what you want needs a new MCP tool, a new scope kind, a new
         operation, or a new runtime dependency, use **Design change** instead —
-        those are capped at 8 / 7 / 6 and two dependencies on purpose, and
+        those are capped at 13 / 9 / 6 and two dependencies on purpose, and
         changing a cap is a different conversation.
 
         Every pull request has to name an issue it closes, so this is also the
@@ -56,7 +56,7 @@ body:
         [`docs/decisions.md`](../../docs/decisions.md). If you are not sure,
         leave them unticked and say so — a maintainer will work it out.
       options:
-        - label: It needs no new MCP tool, scope kind, or operation (the 8 / 7 / 6)
+        - label: It needs no new MCP tool, scope kind, or operation (the 13 / 9 / 6)
         - label: It needs no new runtime dependency
         - label: No conflict verdict would depend on mission text
         - label: It does not make the referee call a model, or depend on one
