@@ -61,8 +61,9 @@ above. You do not have to be the person who opened it.
 - **`release/*` branches.** A release publishes changes that were each already
   reviewed; it is not itself a change.
 - **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
-  link, a wrong word. If you find yourself reaching for it often, the threshold
-  is wrong and that is worth an issue of its own.
+  link, a wrong word, or adding or removing your own row in
+  [`docs/adopters.md`](docs/adopters.md). If you find yourself reaching for it
+  often, the threshold is wrong and that is worth an issue of its own.
 
 ## Who reviews it
 
