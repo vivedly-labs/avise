@@ -85,6 +85,57 @@ export interface EventRow {
   payload: unknown;
 }
 
+/** One message between agents. `toAgentId` null is a broadcast. */
+export interface MessageRow {
+  id: string;
+  threadId: string;
+  fromAgentId: string;
+  /** null means every agent. */
+  toAgentId: string | null;
+  kind: 'ask' | 'tell' | 'answer' | 'handoff' | 'broadcast';
+  subject: string;
+  body: string;
+  sentAt: number;
+  deliveredAt: number | null;
+  readAt: number | null;
+  blockedAt: number | null;
+  blockedWhy: string | null;
+}
+
+/**
+ * What one agent may do, fixed when it joins.
+ *
+ * `allow` and `deny` hold scope patterns; `actions` holds named capabilities.
+ * A boundary is checked by the referee before a claim is granted, which is
+ * the difference between a role prompt an agent can talk itself out of and a
+ * limit it cannot.
+ */
+export interface AgentBoundary {
+  agentId: string;
+  role: string | null;
+  summary: string;
+  allow: string[];
+  deny: string[];
+  actions: string[];
+  source: 'seeded' | 'agreed' | 'human';
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** An agent asking for another agent to be added to the fleet. */
+export interface AgentRequestRow {
+  id: string;
+  requestedBy: string;
+  role: string;
+  reason: string;
+  prompt: string;
+  status: 'pending' | 'launched' | 'declined' | 'failed';
+  fulfilledBy: string | null;
+  detail: string | null;
+  requestedAt: number;
+  decidedAt: number | null;
+}
+
 export interface LedgerStatus {
   agents: Array<Agent & { heldScopes: number; openIntents: number }>;
   openIntents: Intent[];

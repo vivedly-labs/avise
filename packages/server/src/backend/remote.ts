@@ -6,7 +6,14 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import type { Agent, GrantResult, Intent } from '@avise/ledger';
+import type {
+  Agent,
+  AgentBoundary,
+  AgentRequestRow,
+  GrantResult,
+  Intent,
+  MessageRow,
+} from '@avise/ledger';
 import type { LedgerBackend } from './types.js';
 import { RELAY_RPC_PREFIX, wireMethod, type RelayResponse } from './wire.js';
 
@@ -372,6 +379,69 @@ export class RemoteBackend implements LedgerBackend {
 
   async getMission(): Promise<Mission | null> {
     return this.#call<Mission | null>('getMission');
+  }
+
+  // --- the agent network
+  //
+  // Each of these is one `#call`, like everything above it. The identity rule
+  // that keeps an agent from sending mail as somebody else is declared in
+  // `wire.ts` and enforced by the relay, not re-checked here: a client cannot
+  // be the thing that decides whether to trust itself.
+
+  async agentsByName(name: string): Promise<Agent[]> {
+    return this.#call<Agent[]>('agentsByName', name);
+  }
+
+  async sendMessage(input: {
+    fromAgentId: string;
+    toAgentId?: string | null;
+    kind?: MessageRow['kind'];
+    subject: string;
+    body: string;
+    threadId?: string;
+  }): Promise<MessageRow> {
+    return this.#call<MessageRow>('sendMessage', input);
+  }
+
+  async undeliveredFor(agentId: string): Promise<MessageRow[]> {
+    return this.#call<MessageRow[]>('undeliveredFor', agentId);
+  }
+
+  async messages(sinceMs?: number, limit?: number): Promise<MessageRow[]> {
+    return this.#call<MessageRow[]>('messages', sinceMs, limit);
+  }
+
+  async markDelivered(messageId: string, toAgentId: string): Promise<void> {
+    await this.#call<null>('markDelivered', messageId, toAgentId);
+  }
+
+  async setBoundary(input: {
+    agentId: string;
+    role?: string | null;
+    summary: string;
+    allow?: readonly string[];
+    deny?: readonly string[];
+    actions?: readonly string[];
+    source: AgentBoundary['source'];
+  }): Promise<AgentBoundary> {
+    return this.#call<AgentBoundary>('setBoundary', input);
+  }
+
+  async getBoundary(agentId: string): Promise<AgentBoundary | null> {
+    return this.#call<AgentBoundary | null>('getBoundary', agentId);
+  }
+
+  async requestAgent(input: {
+    requestedBy: string;
+    role: string;
+    reason: string;
+    prompt: string;
+  }): Promise<AgentRequestRow> {
+    return this.#call<AgentRequestRow>('requestAgent', input);
+  }
+
+  async pendingAgentRequests(): Promise<AgentRequestRow[]> {
+    return this.#call<AgentRequestRow[]>('pendingAgentRequests');
   }
 
   // --- audit

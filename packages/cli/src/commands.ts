@@ -1,4 +1,4 @@
-import { formatDuration, parseScope } from '@avise/core';
+import { SCOPE_KINDS, ScopeParseError, formatDuration, parseScope } from '@avise/core';
 import type { Ledger } from '@avise/ledger';
 import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
@@ -171,6 +171,76 @@ function leaseCell(u: Ui, msLeft: number): string {
   const color = msLeft < 5 * 60 * 1000 ? u.theme.danger : msLeft < 15 * 60 * 1000 ? u.theme.warn : u.theme.ok;
   if (!u.paint.enabled) return formatDuration(msLeft);
   return `${u.meter(frac, 8, color)} ${u.muted(formatDuration(msLeft))}`;
+}
+
+// ---------------------------------------------------------------------- who
+
+export interface WhoOptions {
+  /** A path, or a `kind:key` taken as written. */
+  target: string;
+  repoRoot: string;
+  /** Where a relative path is resolved from: the caller's shell, not the repo root. */
+  cwd: string;
+  now?: number;
+  json?: boolean;
+}
+
+const SCOPE_KIND_SET: ReadonlySet<string> = new Set<string>(SCOPE_KINDS);
+
+/**
+ * Who holds this scope right now, for a human: the inverse of {@link guard}.
+ * A path is normalised to `file:<repo-relative-posix>` as guard does; a
+ * `kind:key` (or a whole `kind:key=OP` copied from a claim) goes through the
+ * same parser a claim does, so it finds the claim whatever spacing or casing
+ * the agent used. Free is an answer, so 0; only an unreadable target is 2.
+ */
+export function who(ledger: Ledger, opts: WhoOptions): CommandOutput {
+  const now = opts.now ?? Date.now();
+  if (opts.target.trim() === '') {
+    return { code: 2, text: 'avise who: name a path or kind:key, e.g. avise who src/payments/index.ts' };
+  }
+  const colon = opts.target.indexOf(':');
+  let normKey: string;
+  if (colon > 0 && SCOPE_KIND_SET.has(opts.target.slice(0, colon).trim().toLowerCase())) {
+    try {
+      normKey = normalizeScopeArg(opts.target);
+    } catch (err) {
+      if (!(err instanceof ScopeParseError)) throw err;
+      return { code: 2, text: `avise who: ${err.message}\n  ${err.hint}` };
+    }
+  } else {
+    normKey = `file:${toRepoRelativePosix(opts.repoRoot, resolve(opts.cwd, opts.target))}`;
+  }
+
+  const holders = ledger.scopeHolders(normKey, now);
+  if (opts.json === true) {
+    const doc = {
+      scope: normKey,
+      now,
+      holders: holders.map((h) => ({
+        agentId: h.agentId,
+        agentName: h.agentName ?? h.agentId,
+        operation: h.scope.operation,
+        intentId: h.intentId,
+        intentSummary: h.intentSummary ?? null,
+        grantedAt: h.grantedAt,
+        expiresAt: h.expiresAt,
+      })),
+    };
+    return { text: JSON.stringify(doc, null, 2), code: 0 };
+  }
+
+  if (holders.length === 0) {
+    return { text: `FREE  ${normKey}\n  Nobody holds it right now.`, code: 0 };
+  }
+  const lines = [`HELD  ${normKey}`];
+  for (const h of holders) {
+    lines.push(
+      `  ${h.agentName ?? h.agentId} holds it: ${h.scope.operation}, ${formatDuration(h.expiresAt - now)} left`,
+    );
+    lines.push(`  Their intent: "${h.intentSummary ?? '(no summary given)'}"`);
+  }
+  return { text: lines.join('\n'), code: 0 };
 }
 
 // -------------------------------------------------------------------- guard

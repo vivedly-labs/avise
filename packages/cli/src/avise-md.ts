@@ -36,16 +36,29 @@ declare_intent({
   summary: "add retry wrapper to payment failures",
   scopes: ["symbol:PaymentService=EXTEND", "file:src/payments/index.ts=MODIFY"]
 })
-
-declare_intent({
-  summary: "drop the legacy checkout route and its handler",
-  scopes: ["route:POST /v1/checkout=DELETE", "file:src/routes/checkout.ts=DELETE"]
-})
 \`\`\`
 
 Pick the narrowest scope that covers your change: a narrow scope collides with
 fewer agents. If \`declare_intent\` blocks you, \`query_scope\` shows the other
 agent's full plan — narrow your scope or wait for their lease to expire.
+
+## Talking to the other agents
+
+You do not have to route everything through the developer.
+
+- \`read_messages\` — your inbox. Check it when you start, when you finish a
+  step, and before you wait for anything.
+- \`send_message\` — hand over a result, ask the agent who knows, or report a
+  blocker. Address it by the other agent's registered name; omit \`to\` to
+  tell everyone. Every message is logged and a human can read it.
+
+## Your boundary
+
+\`get_boundary\` says what your role may touch and may do. It is checked on
+every \`claim_scope\`, so a scope outside it is refused however reasonable the
+work seems. That is **not** a conflict: nobody holds it and waiting will not
+clear it, so hand that part over by message. \`declare_boundary\` can narrow
+your own boundary; nothing you call can widen it.
 `;
 
 /** The include line appended to CLAUDE.md / AGENTS.md if either exists. */
