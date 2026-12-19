@@ -1,0 +1,79 @@
+{
+  "$comment": [
+    "Machine-readable copy of the pins stated in bench/PROTOCOL.md.",
+    "Every value here must appear verbatim in PROTOCOL.md; the runner's",
+    "preflight checks that and refuses to run when the two have drifted.",
+    "Changing a pin ends protocol v1: bump protocol and start a subset-v2."
+  ],
+  "schema": "avise.bench.pins/1",
+  "protocol": "v1",
+
+  "harness": {
+    "package": "cooperbench",
+    "version": "0.0.29",
+    "repo": "https://github.com/cooperbench/CooperBench",
+    "sibling_dir_default": "../CooperBench",
+    "vendored": false
+  },
+
+  "dataset": {
+    "hf_id": "CodeConflict/cooperbench-dataset",
+    "prepared_by": "cooperbench prepare",
+    "dir_default": "../CooperBench/dataset"
+  },
+
+  "subset": {
+    "name": "subset-v1",
+    "upstream_subset": "flash",
+    "expected_tasks": 20,
+    "expected_pairs": 50
+  },
+
+  "model": {
+    "id": "anthropic/claude-sonnet-5-5"
+  },
+
+  "agent": {
+    "framework": "openhands_sdk",
+    "config_flag": "--agent-config",
+    "config_template": "bench/agent-config/avise.json"
+  },
+
+  "backend": "modal",
+
+  "concurrency": {
+    "run": 1,
+    "eval": 1
+  },
+
+  "arms": [
+    { "name": "solo", "setting": "solo", "avise": false },
+    { "name": "coop", "setting": "coop", "avise": false },
+    { "name": "team", "setting": "team", "avise": false },
+    { "name": "coop+avise", "setting": "coop", "avise": true }
+  ],
+
+  "success": {
+    "source": "src/cooperbench/eval/evaluate.py",
+    "pair_field": "both_passed",
+    "feature_field": "passed",
+    "criterion": "exit_code == 0 and parsed[\"passed\"] > 0"
+  },
+
+  "required_run_flags": [
+    "-n",
+    "-r",
+    "-t",
+    "-f",
+    "-m",
+    "-a",
+    "-c",
+    "--setting",
+    "--backend",
+    "--log-dir",
+    "--dataset-dir",
+    "--agent-config",
+    "--no-auto-eval"
+  ],
+  "required_eval_flags": ["-n", "--log-dir", "--backend"]
+}

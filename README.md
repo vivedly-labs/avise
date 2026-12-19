@@ -581,6 +581,23 @@ selection and raw results in `bench/` — which is empty until there is a run to
 put there. Until then, treat every performance question about avise as
 unanswered.
 
+The protocol is written down before any run happens — model, harness version,
+subset and how it was chosen, the arms, how avise is injected, and what counts
+as success — in [`bench/PROTOCOL.md`](bench/PROTOCOL.md). A run is one command:
+
+```bash
+npm run bench:select                      # freeze the subset, once
+npm run bench                             # four arms, one run directory
+npm run bench:gap -- bench/runs/<run-id>  # the baseline table
+```
+
+Four arms: `solo`, `coop`, `team`, `coop+avise`. `team` is CooperBench's own
+coordination layer, and it is the arm that separates *coordination helps* from
+*avise helps*. The pass criterion is the harness's own, one ledger is created
+and torn down per feature-pair, and no results file exists until a real run has
+produced one — so `bench/` currently holds the method and no numbers. The
+reasoning is [decision 26](docs/decisions.md).
+
 ## Requirements
 
 Node 22.13.0 or newer. Nothing else: no compiler, no Python, no install script,

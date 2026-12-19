@@ -11,10 +11,14 @@
   ],
   "scripts": {
     "build": "npm run build -w @avise/core && npm run build -w @avise/ledger && npm run build -w @avise/hooks && npm run build -w @avise/server && npm run build -w @avise/dash && npm run build -w @avise/cli",
-    "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:integration",
+    "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:bench && npm run test:integration",
     "test:integration": "node --test test/integration/dist/*.test.js",
+    "test:bench": "node --test \"bench/**/*.test.mjs\"",
     "pretest:integration": "tsc -p test/integration/tsconfig.json",
     "clean": "node scripts/clean.mjs",
+    "bench": "node bench/run.mjs",
+    "bench:select": "node bench/select.mjs",
+    "bench:gap": "node bench/gap.mjs",
     "lint": "node scripts/check-core-purity.mjs",
     "preflight": "node scripts/preflight-release.mjs"
   },
