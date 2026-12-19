@@ -42,6 +42,15 @@ Pick the narrowest scope that covers your change: a narrow scope collides with
 fewer agents. If \`declare_intent\` blocks you, \`query_scope\` shows the other
 agent's full plan — narrow your scope or wait for their lease to expire.
 
+## If a write is refused
+
+A hook may refuse a Write or Edit outright. The message names the scope key it
+wanted and how to claim it: do that rather than working around it. To find out
+why before it happens: \`avise guard --explain <path>\`.
+
+A refusal you believe is wrong is worth saying so. Every one is counted, and a
+high override rate is read as avise being wrong, not you.
+
 ## Talking to the other agents
 
 You do not have to route everything through the developer.

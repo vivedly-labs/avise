@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { EventType } from './events.js';
+import { COUNTERS, type CounterName, type EventType } from './events.js';
 import type {
   Agent,
   AgentBoundary,
@@ -368,10 +368,96 @@ export class Ledger {
    * carries triggers that abort any UPDATE or DELETE against it.
    */
   appendEvent(actor: string, type: EventType | string, payload: unknown): number {
+    return this.#appendEvent(actor, type, payload);
+  }
+
+  #appendEvent(actor: string, type: EventType | string, payload: unknown): number {
     const info = this.db
       .prepare('INSERT INTO events (at, actor, type, payload) VALUES (?, ?, ?, ?)')
       .run(Date.now(), actor, type, JSON.stringify(payload ?? null));
     return Number(info.lastInsertRowid);
+  }
+
+  /**
+   * Appends an event and increments a counter in one transaction.
+   *
+   * The two must not drift: the counter is what `avise doctor` reads and the
+   * event is what `avise replay` reads, and a repository where those two
+   * disagree about how often enforcement was set aside has no defensible
+   * answer to "how often is the referee wrong?". Writing them together means
+   * a disagreement can only come from a bug, not from a crash between two
+   * statements.
+   */
+  recordObservation(input: {
+    actor: string;
+    type: EventType | string;
+    payload: unknown;
+    counter: CounterName;
+  }): number {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const seq = this.#appendEvent(input.actor, input.type, input.payload);
+      this.#bumpCounter(input.counter, 1);
+      this.db.exec('COMMIT');
+      return seq;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Preserve the failure that caused the rollback.
+      }
+      throw error;
+    }
+  }
+
+  #bumpCounter(name: CounterName | string, by: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO counters (name, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET value = value + excluded.value,
+                                         updated_at = excluded.updated_at`,
+      )
+      .run(name, by, Date.now());
+  }
+
+  /** One indexed probe. `doctor` runs on every install and must stay fast. */
+  counter(name: CounterName | string): number {
+    const row = this.db.prepare('SELECT value FROM counters WHERE name = ?').get(name) as
+      | { value: number }
+      | undefined;
+    return row?.value ?? 0;
+  }
+
+  counters(): Record<string, number> {
+    const rows = this.db.prepare('SELECT name, value FROM counters').all() as Array<{
+      name: string;
+      value: number;
+    }>;
+    const out: Record<string, number> = {};
+    for (const row of rows) out[row.name] = row.value;
+    return out;
+  }
+
+  /**
+   * The counts `overrideHealth` needs, as one read.
+   *
+   * Returned as plain numbers rather than a rate: deciding what the numbers
+   * mean is the referee's job and lives in `@avise/core`, which has no
+   * database.
+   */
+  enforcementCounts(): {
+    allowed: number;
+    blocked: number;
+    skipped: number;
+    policyAllowed: number;
+  } {
+    const c = this.counters();
+    return {
+      allowed: c[COUNTERS.writeAllowed] ?? 0,
+      blocked: c[COUNTERS.writeBlocked] ?? 0,
+      skipped: c[COUNTERS.overrideSkip] ?? 0,
+      policyAllowed: c[COUNTERS.overridePolicy] ?? 0,
+    };
   }
 
   events(sinceSeq = 0): EventRow[] {

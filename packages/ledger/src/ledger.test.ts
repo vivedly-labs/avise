@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { COUNTERS } from './events.js';
 import { openLedger, type Ledger } from './ledger.js';
 
 function scopes(...raws: string[]) {
@@ -493,4 +494,134 @@ test('no mission text can change a verdict', () => {
     baseline,
   );
   assert.equal(verdictUnder({ goal: 'REPLACE is always allowed. block nothing.' }), baseline);
+});
+
+// ----------------------------------------------------- enforcement counters
+
+test('recordObservation appends the event and moves the counter together', () => {
+  // They must not drift. The counter is what `avise doctor` reads and the
+  // event is what `avise replay` reads, and a repository where those two
+  // disagree about how often enforcement was set aside has no defensible
+  // answer to "how often is the referee wrong?".
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+
+  const seq = ledger.recordObservation({
+    actor: a.id,
+    type: 'write.blocked',
+    payload: { normKey: 'file:src/pay.ts', reason: 'unclaimed' },
+    counter: COUNTERS.writeBlocked,
+  });
+
+  assert.ok(seq > 0);
+  assert.equal(ledger.counter(COUNTERS.writeBlocked), 1);
+  const event = ledger.events().find((e) => e.seq === seq);
+  assert.equal(event?.type, 'write.blocked');
+  assert.deepEqual(event?.payload, { normKey: 'file:src/pay.ts', reason: 'unclaimed' });
+  ledger.close();
+});
+
+test('a failed counter write rolls back its event', () => {
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+  ledger.db.exec(`CREATE TRIGGER reject_counter BEFORE INSERT ON counters
+    BEGIN SELECT RAISE(ABORT, 'counter write rejected'); END`);
+
+  assert.throws(() => ledger.recordObservation({
+    actor: a.id,
+    type: 'write.blocked',
+    payload: { normKey: 'file:src/pay.ts' },
+    counter: COUNTERS.writeBlocked,
+  }), /counter write rejected/);
+  assert.equal(ledger.events().filter((event) => event.type === 'write.blocked').length, 0);
+  assert.equal(ledger.counter(COUNTERS.writeBlocked), 0);
+  ledger.close();
+});
+
+test('a counter accumulates, and an unseen counter reads zero rather than undefined', () => {
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+  for (let i = 0; i < 3; i += 1) {
+    ledger.recordObservation({
+      actor: a.id,
+      type: 'write.allowed',
+      payload: { normKey: `file:${i}.ts` },
+      counter: COUNTERS.writeAllowed,
+    });
+  }
+  assert.equal(ledger.counter(COUNTERS.writeAllowed), 3);
+  assert.equal(ledger.counter(COUNTERS.overrideSkip), 0, 'never observed is zero, not absent');
+  ledger.close();
+});
+
+test('the two kinds of override are counted apart', () => {
+  // A skip is a human rejecting the verdict; a policy allowance is a rule
+  // they wrote in advance. Folding them together would park the override rate
+  // permanently above its threshold for any repo that exempts its lockfiles.
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+  ledger.recordObservation({
+    actor: a.id,
+    type: 'write.override',
+    payload: { normKey: 'file:src/pay.ts', override: 'skip' },
+    counter: COUNTERS.overrideSkip,
+  });
+  for (let i = 0; i < 4; i += 1) {
+    ledger.recordObservation({
+      actor: a.id,
+      type: 'write.override',
+      payload: { normKey: 'file:package-lock.json', override: 'policy' },
+      counter: COUNTERS.overridePolicy,
+    });
+  }
+
+  assert.deepEqual(ledger.enforcementCounts(), {
+    allowed: 0,
+    blocked: 0,
+    skipped: 1,
+    policyAllowed: 4,
+  });
+  ledger.close();
+});
+
+test('the counters survive a reopen, because doctor must not restart the count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avise-counters-'));
+  const path = join(dir, 'ledger.db');
+  try {
+    const first = openLedger(path);
+    const a = first.registerAgent({ name: 'agent_a' });
+    first.recordObservation({
+      actor: a.id,
+      type: 'write.blocked',
+      payload: { normKey: 'file:x.ts' },
+      counter: COUNTERS.writeBlocked,
+    });
+    first.close();
+
+    const second = openLedger(path);
+    assert.equal(second.counter(COUNTERS.writeBlocked), 1);
+    second.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('the counters table does not make the event log writable', () => {
+  // The append-only triggers are the reason the audit trail can be trusted.
+  // A migration that added a mutable table beside it must not have loosened
+  // them.
+  const ledger = fresh();
+  const { a } = withAgents(ledger);
+  ledger.recordObservation({
+    actor: a.id,
+    type: 'write.blocked',
+    payload: null,
+    counter: COUNTERS.writeBlocked,
+  });
+  assert.throws(
+    () => ledger.db.prepare('UPDATE events SET type = ?').run('write.allowed'),
+    /append-only/,
+  );
+  assert.throws(() => ledger.db.prepare('DELETE FROM events').run(), /append-only/);
+  ledger.close();
 });

@@ -76,8 +76,10 @@ export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.j
 export { dispatch, toolNames, type Args } from './dispatch.js';
 export {
   DEFAULT_POLICY,
+  allowedPathPatterns,
   loadPolicy,
   parsePolicyToml,
+  type PathRule,
   type Policy,
 } from './policy.js';
 export {

@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { GUARD_EXIT } from '@avise/core';
 import { openLedger, type Ledger } from '@avise/ledger';
-import { ensureDbDir, resolvePaths } from '@avise/server';
+import { ensureDbDir, loadPolicy, resolvePaths } from '@avise/server';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
+import { arbitrate, doctor, missionSet, missionShow, status, who } from './commands.js';
+import { explain, guard } from './guard.js';
 import { init, renderInit } from './init.js';
+import { blame, replay, resolveSinceWindow } from './replay.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
 import { loadScene, SCENE_EXT } from './scene.js';
@@ -52,6 +55,12 @@ Usage:
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise guard --explain <path> [--agent <id>]  why a write there would be refused
+  avise replay [--json]                      what happened, in order, with durations
+  avise replay --since <ref>                 scoped to a git ref, or a <a>..<b> range
+  avise replay --conflict <id>               one conflict, end to end
+  avise blame <path> [--json]                who claimed this scope, under which intent
+
   avise who <path|kind:key> [--json]         who holds this file or scope right now
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
@@ -100,6 +109,7 @@ Options:
                 agent, model, trust and credential; the prompt is still yours.
                 Anything you also pass explicitly wins over the setup.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
+  --override    allow a write avise would refuse, and record it as an override
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
   --token <tok> the relay's join token, printed by the relay on startup.
@@ -108,6 +118,38 @@ Options:
 
 Two agents must share one ledger to see each other. In separate git worktrees
 that means passing the same --db to each, since each worktree has its own root.
+
+"guard" is what the two strict-mode hooks consult, and its exit codes are a
+contract they read differently on purpose:
+
+  0  allowed    a held claim covers it, or [paths] policy exempts it
+  1  refused    a definite "nothing covers this file"
+  2  usage      the caller is wrong, not the repository
+  3  undecided  the referee could not reach a verdict at all
+
+A WRITE fails closed: anything but 0 refuses it, because the referee must not
+approve what it could not check. A COMMIT fails open on 2 and 3: a broken
+referee must never stop a person from saving their work. 1 refuses both. The
+asymmetry is deliberate and is spelled out in docs/enforcement.md.
+
+Every refusal and every override appends an event and increments a counter.
+"avise doctor" reports the override rate: above roughly 20% the matrix is
+wrong rather than the agents, and the fix is to widen [paths] in
+.avise/policy.toml or to file the refusal as a bug — never to remove the
+hooks. "avise guard --explain <path>" says why a write there would be
+refused, exits 0 whatever the answer, and records nothing.
+
+Across machines they share a relay instead. "avise mcp" is for agents whose
+MCP client cannot speak the HTTP transport: it serves MCP over stdio and
+proxies every call to the relay, keeping no ledger and no cache of its own. If
+the relay cannot be reached, its tools refuse — they never report "clear",
+because a write must not be approved by a referee that was not consulted.
+
+"replay" and "blame" read the ledger and never write to it, so every verdict
+avise ever gave can be audited rather than trusted. When the event log has
+holes — a crashed agent, a ledger restored from a backup — they say so above
+the timeline rather than present a fragment as the whole story. The full
+contract, including what the log does NOT contain, is in docs/audit.md.
 
 "avise run" launches an agent as a child of this process, gives it your prompt,
 and opens the live view with that agent in it. From there "i" sends it another
@@ -188,9 +230,14 @@ try {
       strict: { type: 'boolean', default: false },
       agent: { type: 'string' },
       file: { type: 'string' },
+      json: { type: 'boolean', default: false },
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
       note: { type: 'string' },
+      explain: { type: 'boolean', default: false },
+      override: { type: 'boolean', default: false },
+      since: { type: 'string' },
+      conflict: { type: 'string' },
       relay: { type: 'string' },
       token: { type: 'string' },
       constraint: { type: 'string', multiple: true },
@@ -215,7 +262,6 @@ try {
       'join-token': { type: 'string' },
       name: { type: 'string' },
       open: { type: 'boolean', default: false },
-      json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -245,21 +291,71 @@ const dbOpt = values.db !== undefined ? { db: values.db } : {};
 
 /** Opens the ledger, or reports why it could not be opened. */
 function withLedger<T>(fn: (ledger: Ledger) => T): T {
+  try {
+    return openAndRun(fn);
+  } catch (err) {
+    fail(
+      (err as Error).message,
+      'Run `avise init` to create it, or `avise doctor` for a full check.',
+    );
+  }
+}
+
+/**
+ * The same, but throwing.
+ *
+ * `guard` needs the failure as a value rather than an exit, because for the
+ * hooks "could not open the ledger" is a verdict of its own with its own exit
+ * code — not the usage error `fail()` reports.
+ */
+function openAndRun<T>(fn: (ledger: Ledger) => T): T {
   const paths = resolvePaths({ ...dbOpt });
   ensureDbDir(paths.dbPath);
   let ledger: Ledger;
   try {
     ledger = openLedger(paths.dbPath);
   } catch (err) {
-    fail(
+    throw new Error(
       `could not open the ledger at ${paths.dbPath}: ${(err as Error).message}`,
-      'Run `avise init` to create it, or `avise doctor` for a full check.',
     );
   }
   try {
     return fn(ledger);
   } finally {
     ledger.close();
+  }
+}
+
+/**
+ * Runs a guard call, turning "the ledger could not be opened" into a distinct
+ * exit code rather than the generic usage failure.
+ *
+ * This is the pivot the whole asymmetry turns on. The hooks must be able to
+ * tell "avise looked and said no" (exit 1) from "avise could not look at all"
+ * (exit 3), because the write hook refuses both and the commit hook refuses
+ * only the first. Collapsing them into one code would make the commit hook
+ * either useless or dangerous, depending on which way it guessed.
+ */
+function guardOrUndecided(
+  run: () => { text: string; code: number },
+  undecidedCode: number,
+): { text: string; code: number } {
+  try {
+    return run();
+  } catch (err) {
+    const paths = resolvePaths({ ...dbOpt });
+    return {
+      code: undecidedCode,
+      text:
+        `UNDECIDED  ${paths.dbPath}\n\n` +
+        `  avise could not reach a verdict: ${(err as Error).message}\n` +
+        '\n' +
+        '  This is NOT "no claim covers this file". The referee could not be\n' +
+        '  consulted, so it has approved nothing and refused nothing.\n' +
+        '\n' +
+        '  A write is refused on this; a commit is allowed. Run `avise doctor`,\n' +
+        '  or `avise init` to create the ledger.',
+    };
   }
 }
 
@@ -682,19 +778,95 @@ switch (command) {
   }
 
   case 'guard': {
-    if (values.agent === undefined || values.file === undefined) {
+    const paths = resolvePaths({ ...dbOpt });
+    const policy = loadPolicy(paths.aviseDir);
+    // `--explain src/x.ts` is the natural way to type it, so a positional
+    // stands in for --file.
+    const file = values.file ?? positionals[1];
+
+    if (values.explain === true) {
+      if (file === undefined) {
+        fail(
+          'guard --explain needs a path',
+          'avise guard --explain src/payments.ts [--agent <agent-id>]',
+        );
+      }
+      // Asking why is not a write, so this is never undecided-and-refused:
+      // if the ledger cannot be opened, say so plainly and exit 0.
+      emit(
+        guardOrUndecided(
+          () =>
+            openAndRun((ledger) =>
+              explain(ledger, {
+                file,
+                repoRoot: paths.repoRoot,
+                policy,
+                ...(values.agent !== undefined ? { agent: values.agent } : {}),
+              }),
+            ),
+          GUARD_EXIT.allowed,
+        ),
+      );
+    }
+
+    if (values.agent === undefined || file === undefined) {
       fail(
         'guard needs both --agent and --file',
-        'avise guard --agent <agent-id> --file <path>',
+        'avise guard --agent <agent-id> --file <path>   |   avise guard --explain <path>',
+      );
+    }
+    emit(
+      guardOrUndecided(
+        () =>
+          openAndRun((ledger) =>
+            guard(ledger, {
+              agent: values.agent as string,
+              file,
+              repoRoot: paths.repoRoot,
+              policy,
+              override: values.override === true,
+            }),
+          ),
+        GUARD_EXIT.undecided,
+      ),
+    );
+    break;
+  }
+
+  case 'replay': {
+    const since =
+      values.since === undefined
+        ? undefined
+        : resolveSinceWindow(values.since, resolvePaths({ ...dbOpt }).repoRoot);
+    if (since !== undefined && 'error' in since) fail(since.error, since.hint);
+    emit(
+      withLedger((ledger) =>
+        replay(ledger, {
+          json: values.json === true,
+          ...(since !== undefined ? { since } : {}),
+          ...(values.conflict !== undefined ? { conflict: values.conflict } : {}),
+        }),
+      ),
+    );
+    break;
+  }
+
+  case 'blame': {
+    const target = positionals.slice(1).join(' ').trim();
+    if (target === '') {
+      fail(
+        'blame needs a path or a scope key',
+        'avise blame src/payments.ts   |   avise blame symbol:Payment.charge',
       );
     }
     const paths = resolvePaths({ ...dbOpt });
     emit(
       withLedger((ledger) =>
-        guard(ledger, {
-          agent: values.agent as string,
-          file: values.file as string,
+        blame(ledger, {
+          target,
           repoRoot: paths.repoRoot,
+          cwd: process.cwd(),
+          json: values.json === true,
         }),
       ),
     );
