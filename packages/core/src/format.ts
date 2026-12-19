@@ -1,4 +1,4 @@
-import type { Conflict, Decision, Mission } from './types.js';
+import type { Conflict, ContractConflict, Decision, Mission } from './types.js';
 
 /**
  * Conflict rendering. This is product surface, not logging: an agent acts on
@@ -113,4 +113,50 @@ export function formatDecisions(decisions: readonly Decision[]): string {
     lines.push('');
   }
   return lines.join('\n').trimEnd();
+}
+
+/**
+ * Renders one contract conflict in the same block as a scope conflict, for the
+ * same reason: an agent acts on this string without another call, so it names
+ * both shapes, the holder, their own words, and the rule.
+ *
+ * A near-miss `WARNING` deliberately reads as advice. The agent is told that
+ * the two names may well both belong and that nothing is blocked — if the
+ * wording made a warning feel like a refusal, agents would start treating it
+ * as one, which is the failure the warn ceiling exists to avoid.
+ */
+export function formatContractConflict(conflict: ContractConflict): string {
+  const heading = conflict.verdict === 'block' ? 'BLOCKED' : 'WARNING';
+  const name = conflict.holder.agentName ?? conflict.holder.agentId;
+  const summary = conflict.holder.intentSummary ?? '(no summary given)';
+  const held = conflict.holder.declaration;
+  const nearMiss = conflict.rule.startsWith('contract-near-miss');
+
+  const lines: string[] = [];
+  lines.push(`${heading}  ${conflict.contractKey}`);
+  lines.push('');
+  lines.push(`  ${label('You declared')}${conflict.incoming.identifier} = ${conflict.incoming.shape.rendered}`);
+  lines.push(`  ${label(`${name} declared`)}${held.identifier} = ${held.shape.rendered}`);
+  lines.push(`  ${label('Their intent')}"${summary}"`);
+  lines.push(`  ${label('Rule')}${conflict.rule}`);
+  lines.push('');
+  lines.push(`  ${conflict.reason}`);
+  lines.push('');
+  lines.push('  Options:');
+  if (nearMiss) {
+    lines.push(`    1. Keep both names if they are genuinely two things — this is advisory`);
+    lines.push(`    2. Reuse ${held.identifier} if you meant the same thing`);
+    lines.push(`    3. query_scope("${conflict.contractKey}") to see ${name}'s full plan`);
+  } else {
+    lines.push(`    1. query_scope("${conflict.contractKey}") to see ${name}'s full plan`);
+    lines.push(`    2. Adopt ${held.shape.rendered}, which was declared first`);
+    lines.push(`    3. Agree a third shape with ${name}, then both re-declare`);
+  }
+
+  return lines.join('\n');
+}
+
+/** Renders every contract conflict, most severe first. */
+export function formatContractConflicts(conflicts: readonly ContractConflict[]): string {
+  return conflicts.map((c) => formatContractConflict(c)).join('\n\n');
 }

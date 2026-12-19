@@ -463,6 +463,7 @@ within seconds of the exit rather than at the end of the lease.
 A scope is `kind:key=OPERATION`.
 
 - **kinds:** `file` `symbol` `interface` `route` `schema` `config` `dep`
+  `contract` `error`
 - **operations:** `READ` `MODIFY` `EXTEND` `REPLACE` `DELETE` `RENAME`
 
 ```
@@ -475,6 +476,50 @@ dep:stripe=REPLACE
 
 Pick the narrowest scope that covers the change: a narrow scope collides with
 fewer agents.
+
+## Contract declarations
+
+The core library supports shape checks. Server integration is pending in #72.
+
+A scope says *where* an agent will write. A contract declaration says *what
+shape it is introducing* — the collision the referee could not otherwise see,
+because the two agents never touch the same target:
+
+```
+contract:PaymentConfig.retryCount=number
+contract:PaymentStatus=enum(pending,settled,failed)
+error:PAYMENT_TIMEOUT=code(504)
+config:FEATURE_RETRY=bool
+```
+
+`contract`, `error` and `config` take `kind:identifier=SHAPE` in place of an
+operation. The right-hand side is an operation if it is one of the six and a
+shape otherwise, so the two forms cannot be confused.
+
+One agent adding `retryCount` as a `number` while another adds it as a
+`string` is two `clear` verdicts, two passing test suites, and a bug found at
+integration. Four checks catch that, all by table lookup:
+
+| check | verdict |
+|---|---|
+| same identifier, different shapes | `block` |
+| same identifier, incompatible types | `block` |
+| same enum, different members — the symmetric difference is listed | `block` |
+| **different** identifiers that normalize close together | `warn`, never `block` |
+
+The last one has a ceiling, and it is the whole design. `userId` and `userIds`
+legitimately coexist, as do `maxRetries` and `minRetries`. Under-blocking is
+recoverable — the merge conflict happens, as it does today without avise.
+Over-blocking is not: a tool that refuses a correct write is uninstalled, and
+then it catches nothing. So a near miss advises and never refuses.
+
+Normalization is a fixed table, not a heuristic — lowercase, strip separators,
+a short singular list, a five-entry abbreviation table, and a documented
+Levenshtein threshold — because two agents on two machines must reach the same
+verdict, and a benchmark run has to reproduce a year later. Identity is
+deliberately the conservative half: a block needs the *same* name, folded only
+for case and separators. The reasoning is
+[decision 27](docs/decisions.md).
 
 ## Enforcing it
 
@@ -558,13 +603,14 @@ Running one for a team, how agents join, and a worked two-host example:
 [`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
 --token <tok>` checks reachability, the token and clock skew, each with the fix.
 
+
 ## Layout
 
 | package | what it is |
 |---|---|
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
-| `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
+| `packages/server` | the MCP server and its thirteen tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
 | `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
 | `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |

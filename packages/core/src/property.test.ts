@@ -13,9 +13,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 
-import { OPERATIONS, SCOPE_KINDS } from './types.js';
+import { CONTRACT_KINDS, OPERATIONS, SCOPE_KINDS } from './types.js';
 import { verdictFor } from './matrix.js';
-import { parseScope, overlaps, nullResolver, ScopeParseError } from './scope.js';
+import {
+  parseScope,
+  parseDeclaration,
+  overlaps,
+  nullResolver,
+  ScopeParseError,
+} from './scope.js';
+import {
+  checkContract,
+  evaluateContracts,
+  nearMiss,
+  parseContract,
+  ContractParseError,
+} from './contract.js';
+import { compareShapes, parseShape, ShapeParseError } from './shape.js';
+import { contractKey, normalizeIdentifier } from './normalize.js';
 
 const anOperation = fc.constantFrom(...OPERATIONS);
 const aKind = fc.constantFrom(...SCOPE_KINDS);
@@ -149,5 +164,159 @@ test('scopes of different kinds never overlap, whatever their keys', () => {
       assert.equal(overlaps(a, b, nullResolver), false);
     }),
     { numRuns: 500 },
+  );
+});
+
+// ---------------------------------------------------------------- contracts
+
+const aShape = fc.constantFrom('number', 'string', 'bool', 'enum(a,b)', 'enum(b,c)', 'code(504)', 'code(500)');
+
+/**
+ * Identifiers built to collide: a small alphabet of tokens, assembled with the
+ * separators and cases agents actually use. Random strings would almost never
+ * land near each other, so they would test the parser and not the check.
+ */
+const aToken = fc.constantFrom(
+  'retry', 'retries', 'count', 'counts', 'cnt', 'max', 'min', 'msg', 'message',
+  'id', 'ids', 'cfg', 'config', 'num', 'number', 'status', 'source', 'target',
+  'user', 'payment', 'paymet', 'first', 'last', 'in', 'out', 'req', 'res',
+);
+
+const anIdentifier = fc
+  .tuple(fc.array(aToken, { minLength: 1, maxLength: 3 }), fc.constantFrom('camel', 'snake', 'upper'))
+  .map(([tokens, style]) => {
+    if (style === 'snake') return tokens.join('_');
+    if (style === 'upper') return tokens.join('_').toUpperCase();
+    return tokens
+      .map((token, i) => (i === 0 ? token : `${token[0]!.toUpperCase()}${token.slice(1)}`))
+      .join('');
+  });
+
+const aQualified = fc
+  .tuple(fc.option(fc.constantFrom('Cfg', 'PaymentConfig', 'User'), { nil: undefined }), anIdentifier)
+  .map(([parent, leaf]) => (parent === undefined ? leaf : `${parent}.${leaf}`));
+
+const aContractKind = fc.constantFrom(...CONTRACT_KINDS);
+
+const aDeclaration = fc
+  .tuple(aContractKind, aQualified, aShape)
+  .map(([kind, identifier, shape]) => parseContract(`${kind}:${identifier}=${shape}`));
+
+test('near-miss never blocks: no input, ever, produces a block from check 4', () => {
+  // The claim this feature rests on is universal, so the test has to be too.
+  // Over-blocking is the failure mode that gets a tool uninstalled, and a
+  // single input that blocks on two different names is that failure.
+  fc.assert(
+    fc.property(aDeclaration, aDeclaration, (a, b) => {
+      const result = nearMiss(a, b);
+      if (!result.near) return;
+      assert.notEqual(a.contractKey, b.contractKey, 'a near miss must be two different names');
+      const finding = checkContract(a, b);
+      assert.ok(finding !== null, 'a near miss must produce a finding');
+      assert.equal(finding.verdict, 'warn', `${a.identifier} vs ${b.identifier} escalated`);
+    }),
+    { numRuns: 2000 },
+  );
+});
+
+test('a block always means the two declarations named the same thing', () => {
+  // The other half of the same guarantee, read from the block's side: if the
+  // identity keys differ, nothing may block — whatever the shapes say.
+  fc.assert(
+    fc.property(aDeclaration, aDeclaration, (a, b) => {
+      const finding = checkContract(a, b);
+      if (finding === null || finding.verdict !== 'block') return;
+      assert.equal(a.contractKey, b.contractKey, `blocked on ${a.identifier} vs ${b.identifier}`);
+    }),
+    { numRuns: 2000 },
+  );
+});
+
+test('near-miss is symmetric and reflexively silent', () => {
+  fc.assert(
+    fc.property(aDeclaration, aDeclaration, (a, b) => {
+      assert.equal(nearMiss(a, b).near, nearMiss(b, a).near, `${a.identifier} vs ${b.identifier}`);
+      assert.equal(nearMiss(a, a).near, false, 'an identifier is not a near miss of itself');
+    }),
+    { numRuns: 1000 },
+  );
+});
+
+test('the shape comparison is total, symmetric in outcome, and deterministic', () => {
+  fc.assert(
+    fc.property(aShape, aShape, (left, right) => {
+      const a = parseShape(left);
+      const b = parseShape(right);
+      const first = compareShapes(a, b);
+      assert.ok(
+        ['identical', 'type-mismatch', 'enum-divergence', 'parameter-divergence'].includes(first.outcome),
+        `outcome out of range: ${first.outcome}`,
+      );
+      assert.equal(compareShapes(b, a).outcome, first.outcome, `${left} vs ${right} is asymmetric`);
+      assert.deepEqual(compareShapes(a, b), first);
+      // Agreement is exactly equal renderings, never a near-enough judgement.
+      assert.equal(first.outcome === 'identical', a.rendered === b.rendered);
+    }),
+    { numRuns: 1000 },
+  );
+});
+
+test('the contract evaluator is total: every pair of declarations yields a usable verdict', () => {
+  fc.assert(
+    fc.property(aDeclaration, aDeclaration, (mine, theirs) => {
+      const result = evaluateContracts([mine], [
+        { agentId: 'agent_a', agentName: 'agent_a', intentId: 'i', declaration: theirs, declaredAt: 0 },
+      ]);
+      assert.ok(VERDICTS.has(result.verdict), `verdict out of range: ${result.verdict}`);
+      for (const conflict of result.conflicts) {
+        assert.ok(conflict.rule.length > 0, 'rule id must not be empty');
+        assert.ok(conflict.reason.length > 0, 'reason must not be empty');
+        assert.notEqual(conflict.verdict, 'ok', 'an ok is not a conflict');
+      }
+      if (result.verdict === 'ok') assert.equal(result.conflicts.length, 0);
+    }),
+    { numRuns: 1000 },
+  );
+});
+
+test('normalization is deterministic, and settles after one pass', () => {
+  // Stability is asserted per token, which is the unit the tables act on. The
+  // joined form is a comparison key rather than an identifier, and feeding it
+  // back in is not something the referee ever does: `retryRes` normalizes to
+  // `retryres`, which as a single token would singularize again.
+  fc.assert(
+    fc.property(aQualified, (identifier) => {
+      const once = normalizeIdentifier(identifier);
+      assert.deepEqual(normalizeIdentifier(identifier), once);
+      for (const token of once.tokens) {
+        assert.equal(
+          normalizeIdentifier(token).normalized,
+          token,
+          `token "${token}" is not stable under normalization`,
+        );
+      }
+      assert.equal(contractKey(identifier), contractKey(identifier.toLowerCase()));
+      assert.equal(once.key, contractKey(identifier));
+    }),
+    { numRuns: 1000 },
+  );
+});
+
+test('parseDeclaration is total: a declaration either parses or carries a hint', () => {
+  fc.assert(
+    fc.property(fc.string({ maxLength: 40 }), (raw) => {
+      try {
+        parseDeclaration(raw);
+      } catch (err) {
+        assert.ok(
+          err instanceof ScopeParseError ||
+            err instanceof ContractParseError ||
+            err instanceof ShapeParseError,
+          `unexpected error type for ${JSON.stringify(raw)}: ${String(err)}`,
+        );
+        assert.ok((err as { hint: string }).hint.length > 0, 'every parse error carries a hint');
+      }
+    }),
+    { numRuns: 1000 },
   );
 });

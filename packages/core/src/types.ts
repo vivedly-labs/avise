@@ -3,7 +3,9 @@
  * no filesystem, network or database imports may ever appear in this package.
  */
 
-/** The kinds of thing an agent can declare a scope over. Exactly seven. */
+import type { ContractShape } from './shape.js';
+
+/** The kinds of thing an agent can declare a scope over. Exactly nine. */
 export const SCOPE_KINDS = [
   'file',
   'symbol',
@@ -12,6 +14,8 @@ export const SCOPE_KINDS = [
   'schema',
   'config',
   'dep',
+  'contract',
+  'error',
 ] as const;
 
 export type ScopeKind = (typeof SCOPE_KINDS)[number];
@@ -129,4 +133,78 @@ export interface Mission {
   readonly setBy: string;
   readonly setAt: number;
   readonly id: string;
+}
+
+// ---------------------------------------------------------------- contracts
+
+/**
+ * The kinds whose right-hand side may carry a shape instead of an operation.
+ * Fixed: `kind:identifier=SHAPE` is only a contract declaration for these
+ * three, and every other kind still takes an operation and nothing else.
+ */
+export const CONTRACT_KINDS = ['contract', 'error', 'config'] as const;
+
+export type ContractKind = (typeof CONTRACT_KINDS)[number];
+
+/**
+ * A parsed contract declaration: the shape an agent is about to introduce,
+ * rather than the target it is about to touch.
+ */
+export interface ContractDeclaration {
+  /** The original string the agent wrote, trimmed. */
+  readonly raw: string;
+  readonly kind: ContractKind;
+  /** The identifier as written, trimmed. */
+  readonly identifier: string;
+  /**
+   * Canonical `kind:identity-key`, used for all equality. Case and separators
+   * only — see `normalize.ts` for why identity is the conservative half.
+   */
+  readonly contractKey: string;
+  /** Normalized parent path, `''` for a root identifier. */
+  readonly parent: string;
+  /** The similarity form of the leaf. Feeds the near-miss check, nothing else. */
+  readonly tokens: readonly string[];
+  readonly shape: ContractShape;
+}
+
+/**
+ * A contract some agent has already declared. Supplied by the persistence
+ * layer; `core` never loads these. Unlike a claim it carries no lease: a shape
+ * that has been introduced stays introduced.
+ */
+export interface HeldContract {
+  readonly agentId: string;
+  readonly agentName?: string;
+  readonly intentId: string;
+  readonly intentSummary?: string;
+  readonly declaration: ContractDeclaration;
+  readonly declaredAt: number;
+}
+
+/** A detected disagreement between an incoming declaration and a held one. */
+export interface ContractConflict {
+  readonly verdict: Exclude<Verdict, 'ok'>;
+  /** Stable machine-readable rule id, e.g. `contract-type-mismatch`. */
+  readonly rule: string;
+  readonly reason: string;
+  /** The incoming declaration's contract key. */
+  readonly contractKey: string;
+  readonly incoming: ContractDeclaration;
+  readonly holder: HeldContract;
+}
+
+export interface ContractEvaluation {
+  readonly verdict: Verdict;
+  readonly conflicts: readonly ContractConflict[];
+}
+
+export interface EvaluateContractsOptions {
+  /** An agent's own declarations are its own business and never conflict. */
+  readonly selfAgentId?: string;
+  /**
+   * Per-`contractKey` verdict ceilings from `.avise/policy.toml` `[overrides]`.
+   * Only ever downgrades, exactly as for scopes.
+   */
+  readonly overrides?: Readonly<Record<string, Verdict>>;
 }
