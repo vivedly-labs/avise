@@ -53,17 +53,17 @@ message. A pull request title is not a place reasoning fits.
 Once it exists, anyone can claim it with `/assign` — see **Claiming work**
 above. You do not have to be the person who opened it.
 
-**Three exemptions, and they are the whole list:**
+**Issue-link exemptions**
 
 - **Bots.** Dependabot cannot open an issue describing its own version bump,
   and a gate that makes security updates unmergeable is worse than an
   undocumented bump.
 - **`release/*` branches.** A release publishes changes that were each already
   reviewed; it is not itself a change.
-- **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
-  link, a wrong word, or adding or removing your own row in
-  [`docs/adopters.md`](docs/adopters.md). If you find yourself reaching for it
-  often, the threshold is wrong and that is worth an issue of its own.
+- **Edits confined to [the adopters page](docs/adopters.md).** Adding or
+  removing your row is automatically exempt.
+- **Exemption labels.** A maintainer can add `no-issue-needed` for a typo or
+  a dead link. The check also recognizes `release` and `dependencies`.
 
 ## Who reviews it
 

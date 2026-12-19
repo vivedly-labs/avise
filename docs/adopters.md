@@ -21,11 +21,9 @@ Open a pull request that adds one row, about you or your team:
 - **since** — a month, such as `2026-12`, so a reader can tell a current row
   from a stale one.
 
-You do not need to open an issue first. Every other pull request has to name
-one, but a pull request that only adds or removes your own row here is the
-kind a maintainer exempts with the `no-issue-needed` label (see
-[`CONTRIBUTING.md`](../CONTRIBUTING.md)). Until that label is on, the
-`issue-link` check shows red; that is expected, not a problem with your row.
+You can add or remove your row without opening an issue. The `issue-link`
+check automatically exempts edits confined to this page. Submit changes to
+other files separately.
 
 The other checks still apply, and GitHub's web editor fails two of them by
 default (its `patch-1` branch and "Update adopters.md" subject). Something like
