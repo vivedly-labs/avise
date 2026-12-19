@@ -5,6 +5,7 @@ import {
   exposureWarning,
   RemoteBackend,
   resolvePaths,
+  withoutTrailingSlashes,
 } from '@avise/server';
 import { createServer as createHttpServer } from 'node:http';
 import { join } from 'node:path';
@@ -80,7 +81,7 @@ export async function teamServe(opts: ServeOptions): Promise<never> {
 
   const base =
     opts.publicUrl !== undefined && opts.publicUrl.trim() !== ''
-      ? opts.publicUrl.trim().replace(/\/+$/, '')
+      ? withoutTrailingSlashes(opts.publicUrl.trim())
       : `http://${host}:${port}`;
   const code = encodeJoinCode({
     url: base,

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { withoutTrailingSlashes } from '@avise/server';
 
 /**
  * Joining a team, as one string.
@@ -65,7 +66,7 @@ export interface TeamMembership extends TeamInvite {
  * is the same as saying the code is the credential.
  */
 export function encodeJoinCode(invite: TeamInvite): string {
-  const url = invite.url.trim().replace(/\/+$/, '');
+  const url = withoutTrailingSlashes(invite.url.trim());
   const token = invite.token.trim();
   if (url === '') throw new Error('a join code needs the relay URL');
   if (token === '') throw new Error('a join code needs the join token');
@@ -177,7 +178,7 @@ export function decodeJoinCode(raw: string): TeamInvite | CodeError {
     };
   }
 
-  return { url: url.replace(/\/+$/, ''), token, ...(name !== '' ? { name } : {}) };
+  return { url: withoutTrailingSlashes(url), token, ...(name !== '' ? { name } : {}) };
 }
 
 /**

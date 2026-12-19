@@ -91,7 +91,9 @@ test('encoding refuses to make a code that cannot be joined', () => {
 test('a redacted code shows the relay and never the token', () => {
   const code = encodeJoinCode(invite);
   const shown = redactJoinCode(code);
-  assert.match(shown, /avise\.example\.com/);
+  // Anchored: an unanchored host pattern matches any host that merely
+  // contains this one, which CodeQL reports as js/regex/missing-regexp-anchor.
+  assert.match(shown, /^https:\/\/avise\.example\.com /);
   assert.equal(shown.includes(invite.token), false, 'the token must not appear');
   assert.match(shown, /\.\.\.3456/);
   assert.equal(redactJoinCode('nonsense'), '(not a join code)');
