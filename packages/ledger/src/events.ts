@@ -39,6 +39,16 @@ export const EVENT_TYPES = [
   // An agent asking for a colleague, and the fleet answering.
   'agent.requested',
   'agent.request.decided',
+  // The work ledger. A plan posted as rows, and every advance of a step.
+  // These replaced the status messages agents used to send each other, so
+  // they now carry the history that used to live in 'message.sent'.
+  'plan.posted',
+  'work.updated',
+  // A message the referee refused: a reply nobody was owed, a thread already
+  // answered, or an agent talking twice without having moved the work in
+  // between. Worth its own event because a fleet being refused a lot is a
+  // fleet whose prompts need changing, and that is only visible in the log.
+  'message.refused',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];

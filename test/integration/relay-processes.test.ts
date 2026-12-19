@@ -263,9 +263,9 @@ test('two separate processes collide on one symbol through a relay', async () =>
     await a.handshake();
     await b.handshake();
 
-    // Each child is a real MCP server, offering the documented thirteen tools.
+    // Each child is a real MCP server, offering the documented sixteen tools.
     const tools = await a.listTools();
-    assert.equal(tools.length, 13, `expected 13 tools, got ${tools.join(', ')}`);
+    assert.equal(tools.length, 16, `expected 16 tools, got ${tools.join(', ')}`);
     assert.ok(tools.includes('declare_intent'));
     // The five the agent network added have to reach a client across the wire
     // too, or a teammate on another machine cannot message, be bounded, or ask

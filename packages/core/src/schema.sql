@@ -261,4 +261,59 @@ CREATE TABLE IF NOT EXISTS agent_requests (
 
 CREATE INDEX IF NOT EXISTS idx_agent_requests_status ON agent_requests(status);
 
-PRAGMA user_version = 3;
+-- ---------------------------------------------------------------------------
+-- Migration 4 — the work ledger.
+--
+-- Additive and IF NOT EXISTS, like every migration before it.
+--
+-- This table exists because the fleet's coordination used to happen entirely
+-- in `messages`, and prose carries no state. Two agents exchanging "received,
+-- no further action needed" are each behaving correctly and the exchange
+-- still never terminates, because nothing in a message records that an
+-- obligation was discharged -- there is no obligation, only a convention that
+-- one replies. A plan posted as rows cannot loop: writing the same completion
+-- twice is an UPDATE to the same value, and acknowledgement has no column.
+--
+-- It is the planner's output, not a general replacement for talking. Agents
+-- still message each other for the judgement calls that do not fit in a row;
+-- what moved here is the status reporting, which was the traffic that looped.
+-- ---------------------------------------------------------------------------
+
+-- One step of the agreed plan.
+--
+-- `step` is the planner's own numbering and is UNIQUE, which is what makes
+-- re-posting a plan idempotent: a planner that posts twice updates its steps
+-- rather than creating a second parallel plan nobody can tell from the first.
+--
+-- `scopes` and `depends_on` are JSON arrays -- avise scope strings, and
+-- work-item ids respectively. Keeping the scopes here is what lets the
+-- orchestrator size the fleet from the plan's own parallelism instead of
+-- reading prose and guessing at it.
+CREATE TABLE IF NOT EXISTS work_items (
+  id          TEXT PRIMARY KEY,
+  step        INTEGER NOT NULL UNIQUE,
+  title       TEXT NOT NULL,
+  detail      TEXT NOT NULL DEFAULT '',
+  state       TEXT NOT NULL CHECK (
+                state IN ('planned', 'assigned', 'claimed', 'in_review', 'done', 'blocked')
+              ),
+  -- The role the plan says should do this, e.g. 'backend-coder'. Advisory:
+  -- the orchestrator hires against it; the referee does not check it.
+  role        TEXT,
+  assignee    TEXT REFERENCES agents(id),
+  scopes      TEXT NOT NULL DEFAULT '[]',
+  depends_on  TEXT NOT NULL DEFAULT '[]',
+  -- Set when the state becomes 'done': what actually changed.
+  result      TEXT,
+  -- Set when the state becomes 'blocked': what is needed, and from whom.
+  blocker     TEXT,
+  posted_by   TEXT NOT NULL REFERENCES agents(id),
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_items_state    ON work_items(state);
+CREATE INDEX IF NOT EXISTS idx_work_items_assignee ON work_items(assignee);
+CREATE INDEX IF NOT EXISTS idx_work_items_updated  ON work_items(updated_at);
+
+PRAGMA user_version = 4;

@@ -13,6 +13,8 @@ import type {
   GrantResult,
   Intent,
   MessageRow,
+  WorkItem,
+  WorkState,
 } from '@avise/ledger';
 import type { LedgerBackend } from './types.js';
 import { RELAY_RPC_PREFIX, wireMethod, type RelayResponse } from './wire.js';
@@ -442,6 +444,55 @@ export class RemoteBackend implements LedgerBackend {
 
   async pendingAgentRequests(): Promise<AgentRequestRow[]> {
     return this.#call<AgentRequestRow[]>('pendingAgentRequests');
+  }
+
+  async postPlan(input: {
+    postedBy: string;
+    items: ReadonlyArray<{
+      step: number;
+      title: string;
+      detail?: string;
+      role?: string | null;
+      scopes?: readonly string[];
+      dependsOn?: readonly number[];
+    }>;
+  }): Promise<WorkItem[]> {
+    return this.#call<WorkItem[]>('postPlan', input);
+  }
+
+  async workItems(): Promise<WorkItem[]> {
+    return this.#call<WorkItem[]>('workItems');
+  }
+
+  async workItemsSince(sinceMs: number): Promise<WorkItem[]> {
+    return this.#call<WorkItem[]>('workItemsSince', sinceMs);
+  }
+
+  async updateWorkItem(input: {
+    id: string;
+    state?: WorkState;
+    assignee?: string | null;
+    result?: string | null;
+    blocker?: string | null;
+    actor: string;
+  }): Promise<WorkItem | null> {
+    return this.#call<WorkItem | null>('updateWorkItem', input);
+  }
+
+  async openAsksFor(agentId: string): Promise<MessageRow[]> {
+    return this.#call<MessageRow[]>('openAsksFor', agentId);
+  }
+
+  async threadAnswered(threadId: string): Promise<boolean> {
+    return this.#call<boolean>('threadAnswered', threadId);
+  }
+
+  async threadSendCount(threadId: string, agentId: string): Promise<number> {
+    return this.#call<number>('threadSendCount', threadId, agentId);
+  }
+
+  async hasProgressSinceLastMessage(agentId: string): Promise<boolean> {
+    return this.#call<boolean>('hasProgressSinceLastMessage', agentId);
   }
 
   // --- audit

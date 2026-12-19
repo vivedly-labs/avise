@@ -47,6 +47,7 @@ import { Ui } from './ui/components.js';
 import { stdoutCapabilities } from './ui/capabilities.js';
 import { LineEditor } from './ui/editor.js';
 import { Fleet, MAX_SESSIONS, describeAvailable } from './agents/fleet.js';
+import type { AgentRequestRow } from '@avise/ledger';
 import type { TranscriptLine } from './agents/lines.js';
 import {
   BUILT_IN_AGENT_ROLES,
@@ -111,6 +112,7 @@ import {
   launchFields,
   processMood,
   projectFleet,
+  hirePanel,
   savedAgentsPanel,
   transcriptRows,
   type AgentCard,
@@ -121,6 +123,8 @@ import {
   type LauncherProvider,
   type LauncherOption,
   type LauncherState,
+  type HireOption,
+  type HireState,
   type SavedAgentsState,
 } from './fleetview.js';
 
@@ -186,6 +190,15 @@ export interface WatchViewState {
    */
   readonly savedAgents: SavedAgentsState | null;
   /**
+   * The hire confirmation, when the fleet has asked for an agent.
+   *
+   * Opened by `pumpAgentRequests` rather than by a keystroke, which makes it
+   * the only overlay here the user did not ask for. That is deliberate: the
+   * request costs money and the developer is the one paying, so it
+   * interrupts rather than queues quietly behind whatever they are reading.
+   */
+  readonly hire: HireState | null;
+  /**
    * The logs panel, when it is open, and which of its tabs.
    *
    * It holds its own scroll rather than reusing `scroll`: switching to the
@@ -247,6 +260,7 @@ export function baseState(now: number, patch: Partial<WatchViewState> = {}): Wat
     pane: 'board',
     scroll: 0,
     compose: null,
+    hire: null,
     launcher: null,
     savedAgents: null,
     logs: null,
@@ -869,6 +883,14 @@ export function frame(
   // because it is modal in the strongest sense: a keystroke while it is
   // open is being typed into a prompt, and a frame that drew the board
   // underneath would invite the user to read it and act on it.
+  // Above everything else it can coexist with: it was not asked for, so a
+  // frame that drew it underneath another panel would be a question the
+  // reader never sees and an agent that never starts.
+  if (state.hire !== null) {
+    const body = hirePanel(u, state.hire);
+    return fit([...header(u, snap, state), ...pad1(body)], footer(u, state), height);
+  }
+
   if (state.savedAgents !== null) {
     const body = savedAgentsPanel(u, state.savedAgents);
     return fit([...header(u, snap, state), ...pad1(body)], footer(u, state), height);
@@ -1706,6 +1728,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       launcher: {} as LauncherState,
       savedAgents: null,
       compose: null,
+      hire: null,
       confirmQuit: false,
     };
     composeTarget = null;
@@ -1763,7 +1786,57 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
    * that silently never happened: an orchestrator waiting on a colleague
    * that was never launched would wait forever, so it is told.
    */
+  /**
+   * Tell the agent that asked for a colleague what became of the request.
+   *
+   * Writing the outcome to `agent_requests` records it; it does not deliver
+   * it. The orchestrator has no reason to poll that table and no tool that
+   * reads it, so a request that was declined used to look exactly like one
+   * that had not been got to yet -- and an orchestrator that cannot tell
+   * those apart waits forever, then reports to the developer that somebody
+   * else must launch the agent. That was observed in the wild, and this is
+   * the missing half of it.
+   *
+   * Sent as a 'tell', which obliges no reply. The recipient needs to know
+   * and does not need to answer.
+   */
+  const tellRequester = (request: AgentRequestRow, subject: string, body: string): void => {
+    const avise = ledger.agentsByName('avise')[0] ?? null;
+    try {
+      ledger.sendMessage({
+        // Addressed from the requester to itself when avise has no agent row
+        // of its own: a message with no sender cannot be stored, and the
+        // alternative -- dropping it -- is the bug this exists to fix.
+        fromAgentId: avise?.id ?? request.requestedBy,
+        toAgentId: request.requestedBy,
+        kind: 'tell',
+        subject,
+        body,
+      });
+    } catch {
+      // A fleet that cannot be messaged is still a fleet that should run.
+      // The notice below reaches the human either way.
+    }
+  };
+
+  /**
+   * Answer the fleet's requests for colleagues.
+   *
+   * It does not launch directly any more: it opens the hire panel and the
+   * developer chooses which installed provider runs the agent. The
+   * orchestrator decides that an agent is needed and what it is for -- which
+   * it can reason about -- and the developer decides what it costs to run,
+   * which the orchestrator cannot see and is not paying for.
+   *
+   * One at a time. Two overlapping confirmations would be two panels
+   * competing for the same keystroke, and the queue is shown in the panel
+   * so a developer hiring three agents knows how many are left.
+   */
   const pumpAgentRequests = (): void => {
+    // Something is already waiting on this keyboard. Asking twice is how a
+    // keystroke meant for one panel lands in another.
+    if (state.hire !== null || state.launcher !== null || state.savedAgents !== null) return;
+
     let pending;
     try {
       pending = ledger.pendingAgentRequests();
@@ -1772,21 +1845,21 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     }
     if (pending.length === 0) return;
 
-    const provider = selectedProvider() ?? available[0] ?? null;
     for (const request of pending) {
       const role: BuiltInAgentRole | null = builtInAgentRole(request.role);
       if (role === null) {
-        ledger.decideAgentRequest(
-          request.id,
-          'declined',
-          `There is no "${request.role}" role. Ask for one of: ${BUILT_IN_AGENT_ROLES.map((r) => r.id).join(', ')}.`,
+        const detail =
+          `There is no "${request.role}" role. Ask for one of: ${BUILT_IN_AGENT_ROLES.map((r) => r.id).join(', ')}.`;
+        ledger.decideAgentRequest(request.id, 'declined', detail);
+        tellRequester(
+          request,
+          `Could not hire "${request.role}"`,
+          `${detail}\n\nNothing is waiting on you and nobody else is going to launch it. Call request_agent again with one of those exact role ids.`,
         );
+        pendingNotice = { text: `Declined a request for an unknown role "${request.role}".`, level: 'warn' };
         continue;
       }
-      if (provider === null) {
-        ledger.decideAgentRequest(request.id, 'failed', hint ?? 'No agent CLI is on PATH here.');
-        continue;
-      }
+
       if (fleet.size >= MAX_SESSIONS) {
         // Left pending rather than declined: the ceiling is this view's, not
         // the plan's, and the request becomes launchable the moment somebody
@@ -1796,24 +1869,90 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
           text: `${role.label} was requested but ${MAX_SESSIONS} agents is the limit. Close one with X.`,
           level: 'warn',
         };
-        continue;
+        return;
       }
 
-      const err = launch({
-        recipeId: provider.recipe.id,
-        roleId: role.id,
-        prompt: request.prompt,
-        trust: role.defaultTrust,
-        auth: launchAuth,
-      });
-      if (err !== null) {
-        ledger.decideAgentRequest(request.id, 'failed', err);
-        pendingNotice = { text: `Could not hire ${role.label}: ${err}`, level: 'error' };
-        continue;
-      }
-      ledger.decideAgentRequest(request.id, 'launched', request.reason);
-      pendingNotice = { text: `Hired ${role.label}: ${request.reason}`, level: 'ok' };
+      const options: HireOption[] = available.map((a) => ({
+        id: a.recipe.id,
+        label: a.recipe.label,
+        bin: a.bin,
+      }));
+      const requester = ledger.getAgent(request.requestedBy);
+      const preferred = options.findIndex((o) => o.id === selectedProvider()?.recipe.id);
+
+      state = {
+        ...state,
+        hire: {
+          requestId: request.id,
+          roleLabel: role.label,
+          requestedBy: requester?.name ?? request.requestedBy.slice(0, 8),
+          reason: request.reason,
+          options,
+          selected: preferred >= 0 ? preferred : 0,
+          queued: pending.length - 1,
+        },
+      };
+      dirty = true;
+      return;
     }
+  };
+
+  /**
+   * The developer answered the hire panel.
+   *
+   * `recipeId` null is a decline. Either way the requester is told, which is
+   * the whole point of routing this through one function: the three ways a
+   * hire can end -- started, declined, failed to start -- all have to reach
+   * the agent that asked, or it waits on a colleague that is never coming.
+   */
+  const resolveHire = (recipeId: string | null): void => {
+    const hire = state.hire;
+    if (hire === null) return;
+    state = { ...state, hire: null };
+    dirty = true;
+
+    let request: AgentRequestRow | undefined;
+    try {
+      request = ledger.pendingAgentRequests().find((r) => r.id === hire.requestId);
+    } catch {
+      return;
+    }
+    if (request === undefined) return;
+    const role = builtInAgentRole(request.role);
+    if (role === null) return;
+
+    if (recipeId === null) {
+      const detail = 'The developer declined this hire.';
+      ledger.decideAgentRequest(request.id, 'declined', detail);
+      tellRequester(
+        request,
+        `${role.label} was not hired`,
+        `${detail}\n\nDo not ask again for the same agent without a new reason -- the developer has seen this one. Carry on with the fleet you have, and if the plan genuinely cannot proceed without it, say so to the developer in plain language and explain what will not get done.`,
+      );
+      pendingNotice = { text: `Declined: ${role.label}.`, level: 'warn' };
+      return;
+    }
+
+    const err = launch({
+      recipeId,
+      roleId: role.id,
+      prompt: request.prompt,
+      trust: role.defaultTrust,
+      auth: launchAuth,
+    });
+    if (err !== null) {
+      ledger.decideAgentRequest(request.id, 'failed', err);
+      tellRequester(
+        request,
+        `${role.label} could not be started`,
+        `${err}\n\nThis is an environment problem, not a decision. Tell the developer what you were trying to hire and why, and carry on with the fleet you have.`,
+      );
+      pendingNotice = { text: `Could not hire ${role.label}: ${err}`, level: 'error' };
+      return;
+    }
+
+    ledger.decideAgentRequest(request.id, 'launched', request.reason);
+    pendingNotice = { text: `Hired ${role.label}: ${request.reason}`, level: 'ok' };
   };
 
   // ------------------------------------------------------------ scene files
@@ -1941,6 +2080,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     savedCursor = 0;
     state = {
       ...state,
+      hire: null,
       savedAgents: savedAgentsView(),
       launcher: null,
       compose: null,
@@ -2159,7 +2299,45 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
    * somebody typed the word "quick".
    */
   screen.onKey((k: Key) => {
-    // 0. The saved-agents list. Above the launcher because it is what
+    // 0. The hire confirmation, above everything. It is the only overlay
+    //    here the developer did not open, so it is the only one that can be
+    //    on screen while they believed they were doing something else -- and
+    //    the keys underneath it start and stop paid processes. Nothing may
+    //    reach past it.
+    if (state.hire !== null) {
+      const options = state.hire.options;
+      if (k.name === 'escape' || k.name === 'ctrl-c' || (k.name === 'char' && k.ch === 'q')) {
+        resolveHire(null);
+        return;
+      }
+      if (options.length === 0) return;
+      if (k.name === 'up' || (k.name === 'char' && k.ch === 'k')) {
+        state = {
+          ...state,
+          hire: {
+            ...state.hire,
+            selected: (state.hire.selected - 1 + options.length) % options.length,
+          },
+        };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'down' || k.name === 'tab' || (k.name === 'char' && k.ch === 'j')) {
+        state = {
+          ...state,
+          hire: { ...state.hire, selected: (state.hire.selected + 1) % options.length },
+        };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'enter') {
+        resolveHire(options[state.hire.selected]?.id ?? null);
+        return;
+      }
+      return;
+    }
+
+    // 1. The saved-agents list. Above the launcher because it is what
     //    opens the launcher, and because its keys are a strict subset.
     if (state.savedAgents !== null) {
       const rows = state.savedAgents.rows;

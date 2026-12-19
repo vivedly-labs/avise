@@ -463,13 +463,15 @@ test('a relay refusal reaches the agent in the relay’s own words', async () =>
 });
 
 test('the relay RPC surface adds no MCP tool', async () => {
-  // The documented surface is 13 tools -- the original 8 plus the five the
-  // agent network added. The relay protocol is transport under AviseTools, not
-  // a sibling of it, and this is the check that keeps someone from quietly
-  // promoting a wire method into a tool: `sendMessage` the backend method and
-  // `send_message` the tool are deliberately different names for that reason.
+  // The documented surface is 16 tools -- the original 8, the five the agent
+  // network added, and the three of the work ledger. The relay protocol is
+  // transport under AviseTools, not a sibling of it, and this is the check
+  // that keeps someone from quietly promoting a wire method into a tool:
+  // `sendMessage` the backend method and `send_message` the tool are
+  // deliberately different names for that reason, and so are `postPlan` and
+  // `post_plan`.
   const { TOOL_SPECS } = await import('./descriptions.js');
-  assert.equal(TOOL_SPECS.length, 13);
+  assert.equal(TOOL_SPECS.length, 16);
   const toolNames = new Set(TOOL_SPECS.map((t) => t.name));
   for (const method of Object.keys(WIRE_METHODS)) {
     assert.equal(toolNames.has(method), false, `${method} must not be an MCP tool`);

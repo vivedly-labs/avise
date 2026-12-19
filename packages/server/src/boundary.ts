@@ -44,7 +44,12 @@ export type BoundaryAction =
   | 'install-deps'
   | 'spawn-agents'
   | 'message'
-  | 'set-mission';
+  | 'set-mission'
+  // Posting the work ledger. Separate from 'set-mission' because the two are
+  // genuinely different reaches: a mission is a paragraph about why the work
+  // exists, and a plan assigns named steps to named roles. A role that may
+  // describe the goal is not automatically a role that may hand out the work.
+  | 'post-plan';
 
 export const BOUNDARY_ACTIONS: readonly BoundaryAction[] = Object.freeze([
   'read',
@@ -58,6 +63,7 @@ export const BOUNDARY_ACTIONS: readonly BoundaryAction[] = Object.freeze([
   'spawn-agents',
   'message',
   'set-mission',
+  'post-plan',
 ]);
 
 /** Operations that change something. Anything else is a read. */

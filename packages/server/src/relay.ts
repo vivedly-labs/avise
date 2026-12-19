@@ -1,5 +1,5 @@
 import type { Conflict, IntentStatus } from '@avise/core';
-import type { AgentBoundary, MessageRow } from '@avise/ledger';
+import type { AgentBoundary, MessageRow, WorkState } from '@avise/ledger';
 import type { LedgerBackend } from './backend/types.js';
 import {
   RELAY_RPC_PREFIX,
@@ -460,6 +460,80 @@ async function dispatch(backend: LedgerBackend, method: string, args: Args): Pro
 
     case 'pendingAgentRequests':
       return backend.pendingAgentRequests();
+
+    // --- the work ledger
+
+    case 'postPlan': {
+      const input = asObject(args[0], 'postPlan input');
+      const items = input['items'];
+      if (!Array.isArray(items)) throw new Error('items must be an array');
+      return backend.postPlan({
+        postedBy: asString(input['postedBy'], 'postedBy'),
+        items: items.map((raw, i) => {
+          const item = asObject(raw, `items[${i}]`);
+          const role = item['role'];
+          return {
+            step: asNumber(item['step'], `items[${i}].step`),
+            title: asString(item['title'], `items[${i}].title`),
+            ...(typeof item['detail'] === 'string' ? { detail: item['detail'] } : {}),
+            ...(role === null || role === undefined ? {} : { role: asString(role, `items[${i}].role`) }),
+            ...(Array.isArray(item['scopes'])
+              ? { scopes: asStringArray(item['scopes'], `items[${i}].scopes`) }
+              : {}),
+            ...(Array.isArray(item['dependsOn'])
+              ? {
+                  dependsOn: item['dependsOn'].map((d, j) =>
+                    asNumber(d, `items[${i}].dependsOn[${j}]`),
+                  ),
+                }
+              : {}),
+          };
+        }),
+      });
+    }
+
+    case 'workItems':
+      return backend.workItems();
+
+    case 'workItemsSince':
+      return backend.workItemsSince(asNumber(args[0], 'sinceMs'));
+
+    case 'updateWorkItem': {
+      const input = asObject(args[0], 'updateWorkItem input');
+      const nullable = (v: unknown, what: string): string | null | undefined =>
+        v === undefined ? undefined : v === null ? null : asString(v, what);
+      return backend.updateWorkItem({
+        id: asString(input['id'], 'id'),
+        actor: asString(input['actor'], 'actor'),
+        ...(typeof input['state'] === 'string' ? { state: input['state'] as WorkState } : {}),
+        ...(input['assignee'] === undefined
+          ? {}
+          : { assignee: nullable(input['assignee'], 'assignee') as string | null }),
+        ...(input['result'] === undefined
+          ? {}
+          : { result: nullable(input['result'], 'result') as string | null }),
+        ...(input['blocker'] === undefined
+          ? {}
+          : { blocker: nullable(input['blocker'], 'blocker') as string | null }),
+      });
+    }
+
+    // --- the loop gate's reads
+
+    case 'openAsksFor':
+      return backend.openAsksFor(asString(args[0], 'agentId'));
+
+    case 'threadAnswered':
+      return backend.threadAnswered(asString(args[0], 'threadId'));
+
+    case 'threadSendCount':
+      return backend.threadSendCount(
+        asString(args[0], 'threadId'),
+        asString(args[1], 'agentId'),
+      );
+
+    case 'hasProgressSinceLastMessage':
+      return backend.hasProgressSinceLastMessage(asString(args[0], 'agentId'));
 
     default:
       throw new Error(`the relay does not expose ${method}`);

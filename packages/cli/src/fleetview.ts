@@ -786,6 +786,95 @@ export function savedAgentsPanel(u: Ui, state: SavedAgentsState): string[] {
   return u.panel(body, { title: 'your agents', color: u.theme.brand });
 }
 
+export interface HireOption {
+  /** The recipe id to launch with, e.g. 'claude' or 'codex'. */
+  readonly id: string;
+  /** What the developer reads: 'Claude Code', 'Codex'. */
+  readonly label: string;
+  /** Where its binary was found, shown so an unexpected one is visible. */
+  readonly bin: string;
+}
+
+export interface HireState {
+  /** The agent_requests row this is deciding. */
+  readonly requestId: string;
+  /** The role being hired, as the catalog labels it. */
+  readonly roleLabel: string;
+  /** Which agent asked, by name. */
+  readonly requestedBy: string;
+  /** The orchestrator's stated reason, shown verbatim. */
+  readonly reason: string;
+  readonly options: readonly HireOption[];
+  readonly selected: number;
+  /** How many more requests are queued behind this one. */
+  readonly queued: number;
+}
+
+/**
+ * Confirm a hire, and choose what runs it.
+ *
+ * The orchestrator decides *that* an agent is needed and what its brief is;
+ * this is where the developer decides *what it runs on*, and it is a
+ * separate question because the cost is theirs. A fleet of five that
+ * silently picked whichever CLI happened to be first on PATH is a bill
+ * nobody agreed to, and the provider is not something the orchestrator can
+ * reason about -- it cannot see what is installed, and it is not paying.
+ *
+ * The reason is shown verbatim and unabbreviated. It is the one thing on
+ * this screen that answers "why am I being asked to pay for another agent",
+ * and a truncated justification is worse than none: it reads as though the
+ * decision has already been made.
+ */
+export function hirePanel(u: Ui, state: HireState): string[] {
+  const body: string[] = [];
+
+  body.push(u.cut(`  ${u.bold(state.roleLabel)}`, u.width));
+  body.push(u.cut(`  ${u.muted(`requested by ${state.requestedBy}`)}`, u.width));
+  body.push('');
+  for (const line of state.reason.split('\n')) {
+    body.push(u.cut(`  ${u.muted(line)}`, u.width));
+  }
+  body.push('');
+
+  if (state.options.length === 0) {
+    body.push(u.cut(`  ${u.warn('No agent CLI is installed here.')}`, u.width));
+    body.push(
+      u.cut(`  ${u.muted('Install Claude Code or Codex, then hire again.')}`, u.width),
+    );
+    body.push('');
+    body.push(u.cut(`  ${u.bold('Esc')} ${u.muted('decline this request')}`, u.width));
+    return u.panel(body, { title: 'hire an agent', color: u.theme.brand });
+  }
+
+  body.push(u.cut(`  ${u.muted('Run it on:')}`, u.width));
+  for (let i = 0; i < state.options.length; i++) {
+    const option = state.options[i] as HireOption;
+    const focused = i === state.selected;
+    const cursor = focused ? u.paint.fg(u.g.arrow, u.theme.brand, { bold: true }) : ' ';
+    const label = focused ? u.bold(option.label) : u.accent(option.label);
+    body.push(u.cut(`  ${cursor} ${label}`, u.width));
+    body.push(u.cut(`      ${u.muted(option.bin)}`, u.width));
+  }
+
+  body.push('');
+  if (state.queued > 0) {
+    body.push(
+      u.cut(
+        `  ${u.muted(`${state.queued} more request${state.queued === 1 ? '' : 's'} behind this one`)}`,
+        u.width,
+      ),
+    );
+  }
+  const keys = [
+    `${u.bold(u.caps.unicode ? '\u2191\u2193' : 'j/k')} ${u.muted('choose')}`,
+    `${u.bold('Enter')} ${u.muted('hire')}`,
+    `${u.bold('Esc')} ${u.muted('decline')}`,
+  ];
+  body.push(u.cut(`  ${keys.join(u.muted(`  ${u.g.bullet}  `))}`, u.width));
+
+  return u.panel(body, { title: 'hire an agent', color: u.theme.brand });
+}
+
 export interface FieldLineOptions {
   /** Whether to draw the caret. An unfocused field with a caret reads as live. */
   readonly focused?: boolean;

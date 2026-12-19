@@ -48,6 +48,12 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = Object.freeze({
   send_message: Object.freeze(['agent_id', 'subject', 'body']),
   read_messages: Object.freeze(['agent_id']),
   request_agent: Object.freeze(['agent_id', 'role', 'reason', 'prompt']),
+  // The work ledger. `update_work` does not require id or step here because
+  // either will do and `requireArgs` cannot express "one of these two"; the
+  // tool refuses a call with neither, and says which to pass.
+  post_plan: Object.freeze(['agent_id', 'items']),
+  get_work: Object.freeze(['agent_id']),
+  update_work: Object.freeze(['agent_id', 'state']),
 });
 
 export function toolNames(): string[] {
@@ -120,6 +126,12 @@ export async function dispatch(
       return tools.readMessages(a as never);
     case 'request_agent':
       return tools.requestAgent(a as never);
+    case 'post_plan':
+      return tools.postPlan(a as never);
+    case 'get_work':
+      return tools.getWork(a as never);
+    case 'update_work':
+      return tools.updateWork(a as never);
     default:
       throw new ToolError(
         `unknown tool "${name}"`,

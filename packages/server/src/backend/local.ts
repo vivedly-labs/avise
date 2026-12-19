@@ -15,6 +15,8 @@ import {
   type Intent,
   type Ledger,
   type MessageRow,
+  type WorkItem,
+  type WorkState,
 } from '@avise/ledger';
 import { hashToken, newToken } from '../auth.js';
 import type { LedgerBackend } from './types.js';
@@ -249,6 +251,55 @@ export class LocalBackend implements LedgerBackend {
 
   async pendingAgentRequests(): Promise<AgentRequestRow[]> {
     return this.ledger.pendingAgentRequests();
+  }
+
+  async postPlan(input: {
+    postedBy: string;
+    items: ReadonlyArray<{
+      step: number;
+      title: string;
+      detail?: string;
+      role?: string | null;
+      scopes?: readonly string[];
+      dependsOn?: readonly number[];
+    }>;
+  }): Promise<WorkItem[]> {
+    return this.ledger.postPlan(input);
+  }
+
+  async workItems(): Promise<WorkItem[]> {
+    return this.ledger.workItems();
+  }
+
+  async workItemsSince(sinceMs: number): Promise<WorkItem[]> {
+    return this.ledger.workItemsSince(sinceMs);
+  }
+
+  async updateWorkItem(input: {
+    id: string;
+    state?: WorkState;
+    assignee?: string | null;
+    result?: string | null;
+    blocker?: string | null;
+    actor: string;
+  }): Promise<WorkItem | null> {
+    return this.ledger.updateWorkItem(input);
+  }
+
+  async openAsksFor(agentId: string): Promise<MessageRow[]> {
+    return this.ledger.openAsksFor(agentId);
+  }
+
+  async threadAnswered(threadId: string): Promise<boolean> {
+    return this.ledger.threadAnswered(threadId);
+  }
+
+  async threadSendCount(threadId: string, agentId: string): Promise<number> {
+    return this.ledger.threadSendCount(threadId, agentId);
+  }
+
+  async hasProgressSinceLastMessage(agentId: string): Promise<boolean> {
+    return this.ledger.hasProgressSinceLastMessage(agentId);
   }
 
   async appendEvent(actor: string, type: string, payload: unknown): Promise<number> {

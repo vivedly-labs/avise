@@ -13,6 +13,8 @@ import type {
   GrantResult,
   Intent,
   MessageRow,
+  WorkItem,
+  WorkState,
 } from '@avise/ledger';
 
 /**
@@ -196,6 +198,40 @@ export interface LedgerBackend {
     prompt: string;
   }): Promise<AgentRequestRow>;
   pendingAgentRequests(): Promise<AgentRequestRow[]>;
+
+  // --- the work ledger
+  //
+  // On the seam for the same reason the network is: the planner that posts
+  // the plan and the coding agent that advances a step may be on different
+  // machines, and a plan only one of them can read is not a plan.
+
+  postPlan(input: {
+    postedBy: string;
+    items: ReadonlyArray<{
+      step: number;
+      title: string;
+      detail?: string;
+      role?: string | null;
+      scopes?: readonly string[];
+      dependsOn?: readonly number[];
+    }>;
+  }): Promise<WorkItem[]>;
+  workItems(): Promise<WorkItem[]>;
+  workItemsSince(sinceMs: number): Promise<WorkItem[]>;
+  updateWorkItem(input: {
+    id: string;
+    state?: WorkState;
+    assignee?: string | null;
+    result?: string | null;
+    blocker?: string | null;
+    actor: string;
+  }): Promise<WorkItem | null>;
+
+  // --- the reads the loop gate gets its answers from
+  openAsksFor(agentId: string): Promise<MessageRow[]>;
+  threadAnswered(threadId: string): Promise<boolean>;
+  threadSendCount(threadId: string, agentId: string): Promise<number>;
+  hasProgressSinceLastMessage(agentId: string): Promise<boolean>;
 
   // --- audit
   appendEvent(actor: string, type: string, payload: unknown): Promise<number>;

@@ -186,6 +186,41 @@ export const WIRE_METHODS: Readonly<Record<string, WireMethod>> = Object.freeze(
   },
   pendingAgentRequests: { exposure: 'agent', readOnly: true },
 
+  // --- the work ledger
+  //
+  // `postPlan` names its author, so it carries the identity rule; the reads
+  // do not, because the plan is the project's, not any one agent's, and an
+  // agent that could not see the whole plan could not tell whether the step
+  // it is about to claim depends on one somebody else has not finished.
+  //
+  // `updateWorkItem` names an actor and is checked against the caller. Without
+  // that, one agent could mark another's step done and the fleet would move on
+  // from work nobody did -- the same forgery risk as `sendMessage`, with a
+  // worse failure, because a false message is read by a human and a false
+  // completion is not read by anyone.
+  postPlan: {
+    exposure: 'agent',
+    readOnly: false,
+    actsAs: [{ kind: 'field', index: 0, field: 'postedBy' }],
+  },
+  workItems: { exposure: 'agent', readOnly: true },
+  workItemsSince: { exposure: 'agent', readOnly: true },
+  updateWorkItem: {
+    exposure: 'agent',
+    readOnly: false,
+    actsAs: [{ kind: 'field', index: 0, field: 'actor' }],
+  },
+
+  // --- the loop gate's reads
+  //
+  // `openAsksFor` is another agent's inbox by another name, so it names the
+  // caller. The three that follow are counters over rows every enrolled agent
+  // may already read through `messages`, so they add no reach.
+  openAsksFor: { exposure: 'agent', readOnly: true, actsAs: [{ kind: 'arg', index: 0 }] },
+  threadAnswered: { exposure: 'agent', readOnly: true },
+  threadSendCount: { exposure: 'agent', readOnly: true },
+  hasProgressSinceLastMessage: { exposure: 'agent', readOnly: true },
+
   // --- never on the wire
   setAgentTokenHash: { exposure: 'never', readOnly: false, whyNever: CREDENTIAL_STORE_NOTE },
   agentIdForTokenHash: { exposure: 'never', readOnly: true, whyNever: CREDENTIAL_STORE_NOTE },

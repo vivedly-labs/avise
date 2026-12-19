@@ -624,8 +624,23 @@ export class Session {
    * does, clearly labelled as coming from another agent rather than from the
    * developer, so the recipient does not mistake a colleague's suggestion
    * for the user's instruction.
+   *
+   * What it must NOT do is ask for a reply unconditionally. It used to, and
+   * two agents obeying that instruction produced an acknowledgement loop
+   * that ran until somebody killed the session: every reply was a new
+   * message, and every new message asked for a reply. The prompt now states
+   * whether anything here is actually a question, and when nothing is, that
+   * no answer is wanted.
    */
-  deliver(messages: ReadonlyArray<{ from: string; subject: string; body: string; broadcast: boolean }>): void {
+  deliver(
+    messages: ReadonlyArray<{
+      from: string;
+      subject: string;
+      body: string;
+      broadcast: boolean;
+      kind?: string;
+    }>,
+  ): void {
     if (messages.length === 0 || this.#disposed) return;
     const blocks = messages.map((m) =>
       [
@@ -635,12 +650,30 @@ export class Session {
         m.body,
       ].join('\n'),
     );
+    // Only an "ask" wants an answer. The difference has to be stated here
+    // rather than left to the recipient's manners: two polite agents will
+    // satisfy "reply either way" forever.
+    const asks = messages.filter((m) => m.kind === 'ask').length;
+
     this.send(
       [
         `[avise] ${messages.length} message${messages.length === 1 ? '' : 's'} from the fleet.`,
-        'This is another agent talking to you, not the developer. Act on it if it',
-        'is within your boundary; reply with send_message either way, and say so',
-        'plainly if you are declining.',
+        'This is another agent talking to you, not the developer.',
+        '',
+        ...(asks === 0
+          ? [
+              'None of it is a question, so NO REPLY IS EXPECTED and you should not',
+              'send one. Do not acknowledge it, do not confirm receipt, and do not',
+              'reply to say that no reply is needed — avise refuses all three. Take',
+              'whatever action is yours to take, record it with update_work, and get',
+              'back to what you were doing.',
+            ]
+          : [
+              `${asks === 1 ? 'One of these is a question' : `${asks} of these are questions`} addressed to you. Answer`,
+              `${asks === 1 ? 'it' : 'them'} with send_message using kind "answer", once — that closes the`,
+              'thread. If it asks for something outside your boundary, say so plainly',
+              'in that answer. Everything else here expects no reply at all.',
+            ]),
         '',
         blocks.join('\n\n---\n\n'),
       ].join('\n'),

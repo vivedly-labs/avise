@@ -200,6 +200,9 @@ const EVENT_PHRASE: Readonly<Record<EventType, string>> = Object.freeze({
   'boundary.refused': 'was refused outside its boundary',
   'agent.requested': 'asked for another agent',
   'agent.request.decided': 'had an agent request decided',
+  'plan.posted': 'posted the plan',
+  'work.updated': 'advanced a step',
+  'message.refused': 'was refused a message',
 });
 
 /**

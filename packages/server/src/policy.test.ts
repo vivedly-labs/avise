@@ -113,7 +113,7 @@ test('ledger path resolution follows flag, then env, then git root', () => {
   }
 });
 
-test('the thirteen referee operations are reachable by name and advertised to clients', () => {
+test('the sixteen referee operations are reachable by name and advertised to clients', () => {
   // Two lists used to be asserted separately: the operations `dispatch` can
   // reach by name, and the tools `tools/list` advertises. Asserting them
   // against each other instead is what catches the failure that actually
@@ -133,6 +133,9 @@ test('the thirteen referee operations are reachable by name and advertised to cl
     'send_message',
     'read_messages',
     'request_agent',
+    'post_plan',
+    'get_work',
+    'update_work',
   ];
   assert.deepEqual(toolNames(), operations);
   assert.deepEqual([...TOOL_SPECS.map((t) => t.name)].sort(), [...operations].sort());
@@ -147,6 +150,6 @@ test('the thirteen referee operations are reachable by name and advertised to cl
   // reading your mail marks it delivered, so it writes.
   assert.deepEqual(
     TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
-    ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary'],
+    ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary', 'get_work'],
   );
 });

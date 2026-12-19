@@ -12,7 +12,7 @@ import {
   type Scope,
   type Verdict,
 } from '@avise/core';
-import type { AgentBoundary, MessageRow } from '@avise/ledger';
+import { WORK_STATES, type AgentBoundary, type MessageRow, type WorkItem, type WorkState } from '@avise/ledger';
 import type { LedgerBackend } from './backend/types.js';
 import {
   BOUNDARY_ACTIONS,
@@ -174,6 +174,60 @@ export interface MessagePayload {
   subject: string;
   body: string;
   sent_at: number;
+}
+
+export interface WorkItemPayload {
+  id: string;
+  step: number;
+  title: string;
+  detail: string;
+  state: string;
+  role: string | null;
+  assignee: string | null;
+  scopes: string[];
+  depends_on: string[];
+  result: string | null;
+  blocker: string | null;
+  updated_at: number;
+}
+
+/**
+ * Where each work state may go next.
+ *
+ * No state lists itself, and that is the whole loop-proofing: `done -> done`
+ * is not a transition, so "confirming" a completion is refused instead of
+ * echoed. `done` lists nothing at all -- reopening finished work is a new
+ * step in a new plan, not a state change, because a step that can be
+ * un-finished makes every other step's dependency a guess.
+ *
+ * `blocked` can go almost anywhere, since what unblocks work is usually
+ * found rather than planned, and a state machine that makes an agent lie
+ * about where it is would be worse than no state machine.
+ */
+const WORK_TRANSITIONS: Readonly<Record<WorkState, readonly WorkState[]>> = Object.freeze({
+  planned: ['assigned', 'claimed', 'blocked'],
+  assigned: ['claimed', 'blocked', 'planned'],
+  claimed: ['in_review', 'done', 'blocked'],
+  in_review: ['done', 'claimed', 'blocked'],
+  done: [],
+  blocked: ['planned', 'assigned', 'claimed', 'in_review', 'done'],
+});
+
+function toWorkItemPayload(w: WorkItem): WorkItemPayload {
+  return {
+    id: w.id,
+    step: w.step,
+    title: w.title,
+    detail: w.detail,
+    state: w.state,
+    role: w.role,
+    assignee: w.assignee,
+    scopes: w.scopes,
+    depends_on: w.dependsOn,
+    result: w.result,
+    blocker: w.blocker,
+    updated_at: w.updatedAt,
+  };
 }
 
 export class ToolError extends Error {
@@ -998,6 +1052,8 @@ export class AviseTools {
       );
     }
 
+    await this.#checkMessageGate(agent.id, input, body);
+
     // Addressed by name or by id, because an agent knows its colleagues by
     // the names it sees in conflict messages, not by their UUIDs.
     let to: string | null = null;
@@ -1095,6 +1151,344 @@ export class AviseTools {
     };
   }
 
+  // ------------------------------------------------------------- loop gate
+
+  /**
+   * Refuse a message that cannot advance the work.
+   *
+   * This is the smallest set of rules that makes an acknowledgement loop
+   * impossible without making a real conversation impossible, and each one
+   * closes a specific way the fleet was observed to spin:
+   *
+   *  1. **A sealed thread stays sealed.** One `answer` ends a thread. The
+   *     observed loop was two agents agreeing, at length, that they agreed;
+   *     after the first answer there is nothing a further message can say
+   *     that a work item cannot say better.
+   *  2. **An `ask` must name what it is about.** A question with no work
+   *     item behind it is almost always a status enquiry, and status is a
+   *     row to be read rather than a question to be asked.
+   *  3. **No talking twice without working in between.** An agent that sends,
+   *     sends again, and has appended no other event between the two has done
+   *     nothing but talk. This is the rule that actually breaks the cycle:
+   *     a loop is by construction two agents producing no events but
+   *     messages, so it cannot survive one round.
+   *
+   * Refusals here follow decision 3942d9a2: every one of them says plainly
+   * that it is not a conflict and will not clear by waiting, because an agent
+   * that mistakes a policy refusal for a lease will sit and retry forever.
+   */
+  async #checkMessageGate(
+    agentId: string,
+    input: { to?: string; kind?: string; thread_id?: string; subject: string },
+    body: string,
+  ): Promise<void> {
+    const kind = (input.kind ?? '').toLowerCase();
+    const refuse = async (error: string, hint: string): Promise<never> => {
+      await this.ledger.appendEvent(agentId, 'message.refused', {
+        kind,
+        subject: input.subject,
+        why: error,
+      });
+      throw new ToolError(error, hint);
+    };
+
+    // 1. A thread that has been answered is finished.
+    if (input.thread_id !== undefined && input.thread_id !== '') {
+      if (await this.ledger.threadAnswered(input.thread_id)) {
+        await refuse(
+          'that thread already has an answer, so it is closed',
+          'This is not a conflict and waiting will not clear it. The question was answered; ' +
+            'act on the answer. If something new came up, it is new work: update_work, or ' +
+            'start a fresh ask that names the work item it is about.',
+        );
+      }
+      const sent = await this.ledger.threadSendCount(input.thread_id, agentId);
+      if (sent >= 3) {
+        await refuse(
+          `you have sent ${sent} messages into this thread already`,
+          'This is not a conflict. A thread this long is a sign the exchange is not ' +
+            'converging. Decide, record it with update_work, or raise it with the developer.',
+        );
+      }
+    }
+
+    // 2. A question has to be about something.
+    if (kind === 'ask' && !/\b(step|work item|item)\s*#?\d+/i.test(`${input.subject} ${body}`)) {
+      await refuse(
+        'an ask must name the work item or step it is about',
+        'This is not a conflict. Write "step 4" (or the work item id) into the subject or ' +
+          'body so the answer can be filed against the work. If it is not about a step, it ' +
+          'is probably status — read it with get_work instead of asking for it.',
+      );
+    }
+
+    // 3. Nothing but talk since the last message.
+    if (!(await this.ledger.hasProgressSinceLastMessage(agentId))) {
+      await refuse(
+        'you have not moved the work since your last message',
+        'This is not a conflict and no one else is holding anything. You may send again ' +
+          'once you have done something: claim a scope, advance a step with update_work, ' +
+          'record a decision, or announce_done. If you are genuinely blocked, say so by ' +
+          'setting your step to "blocked" with update_work — that reaches everyone and ' +
+          'obliges no one to reply.',
+      );
+    }
+  }
+
+  // ----------------------------------------------------------- work ledger
+
+  /**
+   * Post the plan.
+   *
+   * The planner's one write, and the reason the orchestrator no longer waits
+   * on an inbox: a plan that is rows can be read whenever the orchestrator
+   * next has a turn, by an agent that was not running when it was posted,
+   * without anybody having to be told it arrived.
+   */
+  async postPlan(input: {
+    agent_id: string;
+    items: ReadonlyArray<{
+      step: number;
+      title: string;
+      detail?: string;
+      role?: string | null;
+      scopes?: readonly string[];
+      depends_on?: readonly number[];
+    }>;
+  }): Promise<ToolResult<{ items: WorkItemPayload[] }>> {
+    const agent = await this.#requireAgent(input.agent_id);
+
+    const gate = checkAction(await this.ledger.getBoundary(agent.id), 'post-plan');
+    if (!gate.allowed) {
+      throw new ToolError(
+        gate.reason,
+        'Only a planning role posts the plan. If a step is missing, say so to the planner ' +
+          'with send_message; if a step of yours has moved, use update_work.',
+      );
+    }
+
+    const items = input.items ?? [];
+    if (items.length === 0) {
+      throw new ToolError(
+        'a plan needs at least one step',
+        'Each step is { step, title, detail, role, scopes, depends_on }. Number them from 1.',
+      );
+    }
+    const steps = new Set<number>();
+    for (const item of items) {
+      if (typeof item.step !== 'number' || !Number.isInteger(item.step)) {
+        throw new ToolError(
+          `step "${String(item.step)}" is not a whole number`,
+          'Number the steps 1, 2, 3 — the numbers are how a re-post updates the plan ' +
+            'instead of duplicating it.',
+        );
+      }
+      if (steps.has(item.step)) {
+        throw new ToolError(
+          `step ${item.step} appears twice in this plan`,
+          'Each step number may appear once. Two things that happen at the same time are ' +
+            'still two steps with two numbers and no dependency between them.',
+        );
+      }
+      steps.add(item.step);
+      if ((item.title ?? '').trim() === '') {
+        throw new ToolError(`step ${item.step} has no title`, 'Give every step a one-line title.');
+      }
+    }
+
+    const posted = await this.ledger.postPlan({
+      postedBy: agent.id,
+      items: items.map((i) => ({
+        step: i.step,
+        title: i.title.trim(),
+        ...(i.detail !== undefined ? { detail: i.detail } : {}),
+        ...(i.role !== undefined ? { role: i.role } : {}),
+        ...(i.scopes !== undefined ? { scopes: i.scopes } : {}),
+        ...(i.depends_on !== undefined ? { dependsOn: i.depends_on } : {}),
+      })),
+    });
+
+    const parallel = posted.filter((w) => w.dependsOn.length === 0).length;
+    return {
+      data: { items: posted.map(toWorkItemPayload) },
+      text: join(
+        `PLAN POSTED  ${posted.length} step${posted.length === 1 ? '' : 's'}`,
+        posted.map((w) => `  ${w.step}. ${w.title}${w.role === null ? '' : `  [${w.role}]`}`).join('\n'),
+        `  ${parallel} step${parallel === 1 ? '' : 's'} can start immediately. The orchestrator reads this with get_work — you do not need to send it to anybody.`,
+      ),
+    };
+  }
+
+  /**
+   * Read the plan, or what has moved in it.
+   *
+   * `since` is what makes this cheap enough to call at the top of every turn:
+   * an agent that has already seen the plan asks what changed and is told
+   * nothing, instead of being handed the whole plan to re-read.
+   */
+  async getWork(input: {
+    agent_id: string;
+    mine?: boolean;
+    since?: number;
+  }): Promise<ToolResult<{ items: WorkItemPayload[]; now: number }>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const now = await this.ledger.now();
+
+    const all =
+      typeof input.since === 'number'
+        ? await this.ledger.workItemsSince(input.since)
+        : await this.ledger.workItems();
+    const items = input.mine === true ? all.filter((w) => w.assignee === agent.id) : all;
+
+    if (items.length === 0) {
+      return {
+        data: { items: [], now },
+        text: join(
+          'WORK  nothing',
+          typeof input.since === 'number'
+            ? '  Nothing has changed since you last looked. Carry on with what you were doing.'
+            : '  No plan has been posted yet. The planner posts it with post_plan.',
+        ),
+      };
+    }
+
+    const ready = new Set(items.filter((w) => w.state === 'done').map((w) => w.id));
+    const line = (w: (typeof items)[number]): string => {
+      const blocked = w.dependsOn.filter((d) => !ready.has(d)).length;
+      const who = w.assignee === null ? (w.role ?? 'unassigned') : w.assignee.slice(0, 8);
+      const tail =
+        w.state === 'blocked' && w.blocker !== null
+          ? `\n      blocked: ${w.blocker}`
+          : w.state === 'done' && w.result !== null
+            ? `\n      ${w.result}`
+            : blocked > 0
+              ? `\n      waits on ${blocked} unfinished step${blocked === 1 ? '' : 's'}`
+              : '';
+      return `  ${String(w.step).padStart(2)}. [${w.state}] ${w.title}  (${who})${tail}`;
+    };
+
+    return {
+      data: { items: items.map(toWorkItemPayload), now },
+      text: join(
+        `WORK  ${items.length} step${items.length === 1 ? '' : 's'}`,
+        items.map(line).join('\n'),
+        '  Advance your own steps with update_work. Pass since=' +
+          `${now} next time to see only what has moved.`,
+      ),
+    };
+  }
+
+  /**
+   * Advance one step.
+   *
+   * The transition table is the loop-proofing. There is no edge from a state
+   * to itself, so reporting the same progress twice is refused rather than
+   * echoed, and no transition obliges anybody to respond: an agent that
+   * finishes a step says so once, to the ledger, and is done.
+   */
+  async updateWork(input: {
+    agent_id: string;
+    id?: string;
+    step?: number;
+    state: string;
+    result?: string;
+    blocker?: string;
+  }): Promise<ToolResult<WorkItemPayload>> {
+    const agent = await this.#requireAgent(input.agent_id);
+
+    const key = input.id !== undefined && input.id !== '' ? input.id : input.step;
+    if (key === undefined) {
+      throw new ToolError(
+        'name the work item: pass id or step',
+        'get_work lists both for every step of the plan.',
+      );
+    }
+    const current = await this.#findWorkItem(key);
+
+    const next = (input.state ?? '').toLowerCase().trim() as WorkState;
+    if (!WORK_STATES.includes(next)) {
+      throw new ToolError(
+        `"${input.state}" is not a work state`,
+        `Use one of: ${WORK_STATES.join(', ')}.`,
+      );
+    }
+
+    if (next === current.state) {
+      throw new ToolError(
+        `step ${current.step} is already "${current.state}"`,
+        'This is not a conflict: nothing is wrong and nothing needs doing. Re-stating a ' +
+          'state changes nothing, so there is no reason to report it. Carry on.',
+      );
+    }
+
+    const legal = WORK_TRANSITIONS[current.state];
+    if (!legal.includes(next)) {
+      throw new ToolError(
+        `step ${current.step} cannot go from "${current.state}" to "${next}"`,
+        `From "${current.state}" it may go to: ${legal.length === 0 ? '(nowhere — it is finished)' : legal.join(', ')}.`,
+      );
+    }
+
+    if (next === 'done' && (input.result ?? '').trim() === '') {
+      throw new ToolError(
+        'finishing a step needs a result',
+        'Say what actually changed — the files, the contract, the decision. This is what ' +
+          'the next agent reads instead of asking you.',
+      );
+    }
+    if (next === 'blocked' && (input.blocker ?? '').trim() === '') {
+      throw new ToolError(
+        'blocking a step needs a reason',
+        'Say what you need and who could give it to you. A blocker with a named owner ' +
+          'reaches that agent without obliging anybody to reply to it.',
+      );
+    }
+
+    // Taking an unclaimed step is how an agent picks up work, so it also
+    // writes down who has it: an assignee is what makes "who is doing this"
+    // answerable without asking anybody.
+    const claiming = next === 'claimed' || next === 'in_review';
+    const updated = await this.ledger.updateWorkItem({
+      id: current.id,
+      state: next,
+      actor: agent.id,
+      ...(claiming && current.assignee === null ? { assignee: agent.id } : {}),
+      ...(input.result !== undefined ? { result: input.result.trim() } : {}),
+      ...(input.blocker !== undefined ? { blocker: input.blocker.trim() } : {}),
+    });
+    if (updated === null) {
+      throw new ToolError('that work item vanished while being updated', 'Call get_work again.');
+    }
+
+    return {
+      data: toWorkItemPayload(updated),
+      text: join(
+        `STEP ${updated.step}  ${current.state} → ${updated.state}\n\n  ${updated.title}`,
+        next === 'done'
+          ? '  Recorded. Nobody needs to be told: whoever depends on this step sees it in get_work.'
+          : next === 'blocked'
+            ? '  Recorded as blocked. This is visible to the whole fleet without a message.'
+            : '  Recorded.',
+      ),
+    };
+  }
+
+  /** A work item by id or by step number, or a refusal that says which exist. */
+  async #findWorkItem(key: string | number): Promise<WorkItem> {
+    const all = await this.ledger.workItems();
+    const found =
+      typeof key === 'number' ? all.find((w) => w.step === key) : all.find((w) => w.id === key);
+    if (found === undefined) {
+      throw new ToolError(
+        `no work item ${typeof key === 'number' ? `at step ${key}` : key}`,
+        all.length === 0
+          ? 'No plan has been posted yet.'
+          : `The plan has steps ${all.map((w) => w.step).join(', ')}.`,
+      );
+    }
+    return found;
+  }
+
   // ---------------------------------------------------------- request_agent
 
   /**
@@ -1144,8 +1538,10 @@ export class AviseTools {
       data: { request_id: row.id, role: row.role, status: row.status },
       text: join(
         `REQUESTED  ${role}\n\n  ${reason}`,
-        '  avise will launch it and the new agent will introduce itself by message. ' +
-          'Do not wait idle: carry on, and check read_messages.',
+        '  avise launches it: the developer is asked which provider to run it on, and then ' +
+          'it starts and introduces itself. If it cannot be launched you will be told why, ' +
+          'by message, rather than left waiting. Do not wait idle meanwhile — carry on, and ' +
+          'check read_messages.',
       ),
     };
   }

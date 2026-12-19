@@ -274,6 +274,10 @@ export class Fleet {
           subject: m.subject,
           body: m.body,
           broadcast: m.toAgentId === null,
+          // Carried through so the session can tell an ask from a tell, and
+          // therefore whether to say a reply is wanted. Dropping it here is
+          // what made every message look like it needed answering.
+          kind: m.kind,
         };
       });
       session.deliver(named);

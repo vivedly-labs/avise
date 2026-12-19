@@ -19,6 +19,8 @@ import type {
   LedgerStatus,
   MessageRow,
   Mission,
+  WorkItem,
+  WorkState,
 } from './types.js';
 
 /** Default lease length, in seconds. Overridden by `.avise/policy.toml`. */
@@ -53,6 +55,23 @@ function schemaSql(): string {
     `avise: could not locate @avise/core schema.sql. Looked in:\n  ${candidates.join('\n  ')}\n` +
       'Run `npm run build` at the repo root.',
   );
+}
+
+interface WorkItemRowRaw {
+  id: string;
+  step: number;
+  title: string;
+  detail: string;
+  state: WorkState;
+  role: string | null;
+  assignee: string | null;
+  scopes: string;
+  depends_on: string;
+  result: string | null;
+  blocker: string | null;
+  posted_by: string;
+  created_at: number;
+  updated_at: number;
 }
 
 interface AgentRowRaw {
@@ -258,6 +277,40 @@ interface AgentRequestRowRaw {
   detail: string | null;
   requested_at: number;
   decided_at: number | null;
+}
+
+/**
+ * A stored work item, with its two JSON columns parsed defensively.
+ *
+ * A scopes column that fails to parse yields an empty list rather than
+ * throwing: one malformed row must not make the whole plan unreadable, and a
+ * step with no scopes is merely unclaimable, which is visible and safe.
+ */
+function toWorkItem(row: WorkItemRowRaw): WorkItem {
+  const list = (raw: string): string[] => {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  return {
+    id: row.id,
+    step: row.step,
+    title: row.title,
+    detail: row.detail,
+    state: row.state,
+    role: row.role,
+    assignee: row.assignee,
+    scopes: list(row.scopes),
+    dependsOn: list(row.depends_on),
+    result: row.result,
+    blocker: row.blocker,
+    postedBy: row.posted_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function toMessage(row: MessageRowRaw): MessageRow {
@@ -1427,6 +1480,254 @@ export class Ledger {
       .prepare('UPDATE agent_requests SET status = ?, detail = ?, fulfilled_by = ?, decided_at = ? WHERE id = ?')
       .run(status, detail, fulfilledBy, now, id);
     this.appendEvent('avise', 'agent.request.decided', { id, status, detail, fulfilledBy });
+  }
+
+  // -------------------------------------------------------- the work ledger
+
+  /**
+   * Replace the plan with these steps.
+   *
+   * Idempotent by step number, which is the property the whole design rests
+   * on: a planner that posts the same plan twice updates the same rows, so
+   * there is never a second plan to reconcile against the first, and a
+   * re-post is not an event anybody has to acknowledge.
+   *
+   * `depends_on` is given as step numbers by the caller and stored as work
+   * item ids, because ids are what survive a re-post that renumbers nothing
+   * but changes a title. Resolution happens here, inside the transaction,
+   * where every step of the plan is visible at once.
+   *
+   * A step already in flight keeps its state, assignee, result and blocker.
+   * The planner owns what the work *is*; it does not own how far along it
+   * is, and a re-post that reset a coding agent's finished step to 'planned'
+   * would be the plan quietly undoing the work.
+   */
+  postPlan(input: {
+    postedBy: string;
+    items: ReadonlyArray<{
+      step: number;
+      title: string;
+      detail?: string;
+      role?: string | null;
+      scopes?: readonly string[];
+      dependsOn?: readonly number[];
+    }>;
+  }): WorkItem[] {
+    const now = Date.now();
+    const run = this.db.prepare(
+      `INSERT INTO work_items
+         (id, step, title, detail, state, role, assignee, scopes, depends_on,
+          result, blocker, posted_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'planned', ?, NULL, ?, '[]', NULL, NULL, ?, ?, ?)
+       ON CONFLICT(step) DO UPDATE SET
+         title      = excluded.title,
+         detail     = excluded.detail,
+         role       = excluded.role,
+         scopes     = excluded.scopes,
+         posted_by  = excluded.posted_by,
+         updated_at = excluded.updated_at`,
+    );
+
+    this.db.exec('BEGIN');
+    try {
+      for (const item of input.items) {
+        run.run(
+          randomUUID(),
+          item.step,
+          item.title,
+          item.detail ?? '',
+          item.role ?? null,
+          JSON.stringify([...(item.scopes ?? [])]),
+          input.postedBy,
+          now,
+          now,
+        );
+      }
+
+      // Second pass: every step now has a row, so a dependency on a step
+      // declared later in the same plan resolves the same as one declared
+      // earlier. A one-pass version would silently drop forward references.
+      const byStep = new Map<number, string>();
+      for (const row of this.workItems()) byStep.set(row.step, row.id);
+      const setDeps = this.db.prepare(
+        'UPDATE work_items SET depends_on = ?, updated_at = ? WHERE step = ?',
+      );
+      for (const item of input.items) {
+        const ids = (item.dependsOn ?? [])
+          .map((step) => byStep.get(step))
+          .filter((id): id is string => id !== undefined);
+        setDeps.run(JSON.stringify(ids), now, item.step);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.appendEvent(input.postedBy, 'plan.posted', { steps: input.items.length });
+    return this.workItems();
+  }
+
+  /** The whole plan, in step order. */
+  workItems(): WorkItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM work_items ORDER BY step ASC')
+      .all() as unknown as WorkItemRowRaw[];
+    return rows.map(toWorkItem);
+  }
+
+  /** One step, by id or by its step number. */
+  workItem(idOrStep: string | number): WorkItem | null {
+    const row = (
+      typeof idOrStep === 'number'
+        ? this.db.prepare('SELECT * FROM work_items WHERE step = ?').get(idOrStep)
+        : this.db.prepare('SELECT * FROM work_items WHERE id = ?').get(idOrStep)
+    ) as unknown as WorkItemRowRaw | undefined;
+    return row === undefined ? null : toWorkItem(row);
+  }
+
+  /**
+   * Work items that changed since a given moment.
+   *
+   * This is what makes the work ledger cheap to read: an agent asks what has
+   * moved since it last looked and is told nothing, rather than being handed
+   * the plan again and spending a turn deciding that none of it is new.
+   */
+  workItemsSince(sinceMs: number): WorkItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM work_items WHERE updated_at > ? ORDER BY step ASC')
+      .all(sinceMs) as unknown as WorkItemRowRaw[];
+    return rows.map(toWorkItem);
+  }
+
+  /**
+   * Advance one step.
+   *
+   * Returns null when the row does not exist. The caller decides whether a
+   * transition is legal: policy belongs in the tools, not here -- the ledger
+   * persists what it is told, which is what lets the rules change without
+   * touching storage.
+   */
+  updateWorkItem(input: {
+    id: string;
+    state?: WorkState;
+    assignee?: string | null;
+    result?: string | null;
+    blocker?: string | null;
+    actor: string;
+  }): WorkItem | null {
+    const current = this.workItem(input.id);
+    if (current === null) return null;
+    const now = Date.now();
+    const state = input.state ?? current.state;
+    const assignee = input.assignee === undefined ? current.assignee : input.assignee;
+    const result = input.result === undefined ? current.result : input.result;
+    const blocker = input.blocker === undefined ? current.blocker : input.blocker;
+
+    this.db
+      .prepare(
+        `UPDATE work_items
+            SET state = ?, assignee = ?, result = ?, blocker = ?, updated_at = ?
+          WHERE id = ?`,
+      )
+      .run(state, assignee, result, blocker, now, input.id);
+
+    this.appendEvent(input.actor, 'work.updated', {
+      id: input.id,
+      step: current.step,
+      from: current.state,
+      to: state,
+    });
+    return this.workItem(input.id);
+  }
+
+  // ------------------------------------------------- the loop-breaking reads
+  //
+  // Neither of these enforces anything. They answer the two questions the
+  // tools need in order to enforce, and they live here because both are one
+  // indexed query that the tools would otherwise do by pulling whole tables
+  // across the relay and filtering in JavaScript.
+
+  /**
+   * Questions this agent has been asked and has not answered.
+   *
+   * An obligation is not a column: it is an `ask` in a thread with no later
+   * `answer`. Deriving it rather than storing it means there is no way for
+   * the flag and the conversation to disagree, and no migration for a
+   * ledger written before obligations existed.
+   */
+  openAsksFor(agentId: string): MessageRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m
+          WHERE m.kind = 'ask'
+            AND m.to_agent_id = ?
+            AND m.blocked_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM messages a
+               WHERE a.thread_id = m.thread_id
+                 AND a.kind = 'answer'
+                 AND a.sent_at >= m.sent_at
+            )
+          ORDER BY m.sent_at ASC`,
+      )
+      .all(agentId) as unknown as MessageRowRaw[];
+    return rows.map(toMessage);
+  }
+
+  /** True once any `answer` has been sent in this thread: it is closed. */
+  threadAnswered(threadId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS hit FROM messages WHERE thread_id = ? AND kind = 'answer' LIMIT 1")
+      .get(threadId) as unknown as { hit: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** How many messages this agent has sent into one thread. */
+  threadSendCount(threadId: string, agentId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND from_agent_id = ?')
+      .get(threadId, agentId) as unknown as { n: number };
+    return row.n;
+  }
+
+  /**
+   * Has this agent done anything but talk since it last spoke?
+   *
+   * The progress gate's whole question, answered in one query, and answered
+   * with `events.seq` rather than with timestamps. Two timestamps are the
+   * wrong instrument here: an agent that finishes a step and reports it
+   * inside the same millisecond produces a tie, and a tie has to be read as
+   * either "worked" or "did not" with no way to tell which. `seq` is a
+   * strict order over exactly the same events, so there are no ties.
+   *
+   * `message.refused` is excluded along with the message events, and that
+   * exclusion is load-bearing: a refusal appends an event authored by the
+   * refused agent, so counting it as progress would mean being refused once
+   * earned the right to send again -- a loop at half speed rather than no
+   * loop. Every other event type counts, because every other event type is
+   * the agent having changed something.
+   *
+   * True when the agent has never sent a message: nothing yet distinguishes
+   * it from one with something to say.
+   */
+  hasProgressSinceLastMessage(agentId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT
+           (SELECT MAX(seq) FROM events
+             WHERE actor = ? AND type = 'message.sent') AS last_message,
+           (SELECT MAX(seq) FROM events
+             WHERE actor = ?
+               AND type NOT IN ('message.sent', 'message.delivered',
+                                'message.blocked', 'message.refused')) AS last_work`,
+      )
+      .get(agentId, agentId) as unknown as {
+      last_message: number | null;
+      last_work: number | null;
+    };
+    if (row.last_message === null) return true;
+    return (row.last_work ?? 0) > row.last_message;
   }
 
   close(): void {

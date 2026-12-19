@@ -12,7 +12,7 @@ import {
 } from './catalog.js';
 
 test('the built-in catalog has stable, unique role ids and complete contracts', () => {
-  assert.equal(AGENT_CATALOG_VERSION, 2);
+  assert.equal(AGENT_CATALOG_VERSION, 3);
   const ids = new Set(BUILT_IN_AGENT_ROLES.map((role) => role.id));
   assert.equal(ids.size, BUILT_IN_AGENT_ROLES.length);
   for (const role of BUILT_IN_AGENT_ROLES) {

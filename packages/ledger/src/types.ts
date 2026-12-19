@@ -148,3 +148,44 @@ export interface LedgerStatus {
 }
 
 export type { Conflict, Decision, HeldScope, Mission, Scope };
+
+/**
+ * One step of the agreed plan.
+ *
+ * The planner posts these instead of describing them in a message. The
+ * difference is that a row has a state, and a state can be advanced but not
+ * repeated: `done -> done` changes nothing and costs nobody a turn, whereas
+ * "confirming step 7 is done" is a message that obliges a reply, and the
+ * reply obliges another.
+ */
+export interface WorkItem {
+  id: string;
+  /** The planner's own step number. Unique, which makes re-posting idempotent. */
+  step: number;
+  title: string;
+  detail: string;
+  state: WorkState;
+  /** The role the plan wants for this step. Advisory, not enforced. */
+  role: string | null;
+  assignee: string | null;
+  /** avise scope strings this step will claim. */
+  scopes: string[];
+  /** Work item ids that must be `done` before this one may start. */
+  dependsOn: string[];
+  result: string | null;
+  blocker: string | null;
+  postedBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WorkState = 'planned' | 'assigned' | 'claimed' | 'in_review' | 'done' | 'blocked';
+
+export const WORK_STATES: readonly WorkState[] = Object.freeze([
+  'planned',
+  'assigned',
+  'claimed',
+  'in_review',
+  'done',
+  'blocked',
+]);
