@@ -1,28 +1,41 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
+import { loadScene, SCENE_EXT } from './scene.js';
 import { checkRelay } from './relay-doctor.js';
+import { teamCode, teamJoin, teamLeave, teamServe, teamStatus } from './teamcmd.js';
+import { loadTeam, teamPath } from './team.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
+import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
+import { BUILT_IN_SKILLS } from './agents/skills.js';
 import {
   AUTH_MODES,
   describeAuth,
   describeTrust,
   isAuth,
   isTrust,
+  recipeById,
   TRUST_LEVELS,
   type Auth,
   type Trust,
 } from './agents/recipes.js';
+import {
+  describeProfile,
+  findProfile,
+  loadProfiles,
+  profilesPath,
+  saveProfiles,
+} from './agents/profiles.js';
+import { setups } from './setups.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -32,12 +45,21 @@ Usage:
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
-  avise agents                               which agent CLIs avise can launch
+  avise open <file.psf>                      reopen a saved project, agents and all
+  avise agents                               agent CLIs on PATH, and your saved setups
+  avise skills                               list built-in skills and trust requirements
+  avise setups [list]                        list, inspect, rename or remove saved setups
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise who <path|kind:key> [--json]         who holds this file or scope right now
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
+  avise team serve [--port <n>] [--host <a>] host a team, and print a join code
+  avise team join <code>                     join a team somebody is hosting
+  avise team status                          the team this machine is in
+  avise team code                            print the join code again (host only)
+  avise team leave                           forget the team this machine joined
   avise mcp [--db <path>]                    serve MCP over stdio, local ledger
   avise mcp --relay <url> --token <tok>      the same, proxied to a relay
 
@@ -48,7 +70,10 @@ Options:
                 one. It binds 127.0.0.1 and refuses any other host.
   --open        have "avise dash" open your browser too.
   --json        have "avise dash" print one line of JSON instead of a banner,
-                for a program that starts it. Includes the token.
+                for a program that starts it. Includes the token. On
+                "avise agents" it prints the installed agents, their model
+                hints and your saved setups, for another tool to read. On
+                "avise who" it prints the holders, times in epoch milliseconds.
   --with <id>   which agent "avise run" launches: claude or codex. Default: the
                 first one found on PATH. "avise agents" lists them.
   --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
@@ -64,6 +89,16 @@ Options:
                                 account. An ANTHROPIC_API_KEY left in a shell
                                 profile otherwise wins silently, and is billed.
   --model <m>   the model to pass the agent, if it takes one.
+  --project-name <name>  label this watch tab and its project state.
+  --project-page          open directly into the new-project brief screen.
+  --scene <file.psf>      reopen a project saved from the live view with ctrl+s.
+  --save-as <n> remember this launch as a reusable setup called <n>: the agent,
+                the model, the trust level and the credential, but never the
+                prompt. "avise agents" lists them; --as launches one.
+  --as <name>   launch one of the setups saved in .avise/agents.json, which the
+                live view's launcher writes when you name one. It supplies the
+                agent, model, trust and credential; the prompt is still yours.
+                Anything you also pass explicitly wins over the setup.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
@@ -165,10 +200,20 @@ try {
       for: { type: 'string' },
       with: { type: 'string' },
       cmd: { type: 'string' },
+      as: { type: 'string' },
+      'save-as': { type: 'string' },
       trust: { type: 'string' },
       auth: { type: 'string' },
       model: { type: 'string' },
+      'project-name': { type: 'string' },
+      'project-page': { type: 'boolean', default: false },
+      scene: { type: 'string' },
       port: { type: 'string' },
+      host: { type: 'string' },
+      http: { type: 'boolean', default: false },
+      'public-url': { type: 'string' },
+      'join-token': { type: 'string' },
+      name: { type: 'string' },
       open: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -238,7 +283,62 @@ switch (command) {
 
   case 'agents': {
     const { available, hint } = describeAvailable();
+    const savedForAgents = loadProfiles(
+      profilesPath(join(resolvePaths({ ...dbOpt }).repoRoot, '.avise')),
+    );
+
+    // One machine-readable listing, so another surface -- the VS Code
+    // extension's launch picker -- can ask the same five questions without
+    // growing its own copy of the recipe table and its own parser for
+    // agents.json. A second parser for one file is a second answer waiting
+    // to disagree with the first.
+    if (values.json === true) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            builtInRoles: BUILT_IN_AGENT_ROLES.map((role) => ({
+              id: role.id,
+              label: role.label,
+              kind: role.kind,
+              description: role.description,
+              skills: role.skills,
+              spawn: role.spawn,
+              defaultTrust: role.defaultTrust,
+              canWrite: role.canWrite,
+            })),
+            installed: available.map((a) => ({
+              id: a.recipe.id,
+              label: a.recipe.label,
+              bin: a.bin,
+              fidelity: a.recipe.fidelity,
+              modelHints: a.recipe.modelHints,
+              canUseSubscription: a.recipe.subscriptionLogin !== null,
+            })),
+            saved: savedForAgents.map((profile) => ({
+              name: profile.name,
+              detail: describeProfile(profile, (id) => recipeById(id)?.label ?? null),
+              note: profile.note,
+              trust: profile.trust,
+              uses: profile.uses,
+            })),
+            trust: TRUST_LEVELS.map((t) => ({ id: t, describe: describeTrust(t) })),
+            auth: AUTH_MODES.map((a) => ({ id: a, describe: describeAuth(a) })),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      process.exit(0);
+    }
+
     const out: string[] = [];
+    out.push('avise built-in agent roles:');
+    for (const role of BUILT_IN_AGENT_ROLES) {
+      const mode = role.spawn === 'user' ? 'add from menu' : `auto · ${role.spawn}`;
+      out.push(`  ${role.id.padEnd(20)} ${role.label} · ${mode}`);
+      out.push(`                       ${role.description}`);
+    }
+    out.push('');
     if (available.length === 0) {
       out.push(hint ?? 'No agent CLI was found on PATH.');
     } else {
@@ -251,6 +351,21 @@ switch (command) {
       out.push('');
       out.push(`  avise run "<prompt>" --with ${available[0]!.recipe.id}`);
     }
+
+    // The setups come second, because they are a shortcut for the thing
+    // above and meaningless without it.
+    const saved = savedForAgents;
+    if (saved.length > 0) {
+      out.push('');
+      out.push('Setups you have saved here:');
+      for (const profile of saved) {
+        out.push(`  ${profile.name}`);
+        out.push(`    ${describeProfile(profile, (id) => recipeById(id)?.label ?? null)}`);
+        if (profile.note !== null) out.push(`    "${profile.note}"`);
+      }
+      out.push('');
+      out.push(`  avise run "<prompt>" --as "${saved[0]!.name}"`);
+    }
     out.push('');
     out.push('Trust levels for --trust:');
     for (const t of TRUST_LEVELS) out.push(`  ${t.padEnd(6)} ${describeTrust(t)}`);
@@ -259,6 +374,38 @@ switch (command) {
     break;
   }
 
+  case 'skills': {
+    if (values.json === true) {
+      process.stdout.write(`${JSON.stringify(BUILT_IN_SKILLS, null, 2)}\n`);
+      process.exit(0);
+    }
+    const out = ['avise built-in skills:'];
+    for (const skill of BUILT_IN_SKILLS) {
+      out.push(`  ${skill.id.padEnd(24)} ${skill.label} · requires ${skill.requiredTrust}`);
+      out.push(`                           ${skill.description}`);
+    }
+    process.stdout.write(`${out.join('\n')}\n`);
+    process.exit(0);
+    break;
+  }
+
+  case 'setups': {
+    const paths = resolvePaths({ ...dbOpt });
+    const result = setups(positionals.slice(1), {
+      repoRoot: paths.repoRoot,
+      json: values.json === true,
+      now: Date.now(),
+    }, ui());
+    if (result.next !== undefined) {
+      const path = profilesPath(join(paths.repoRoot, '.avise'));
+      const saveError = saveProfiles(path, result.next);
+      if (saveError !== null) emit({ code: 1, text: `ERROR  ${saveError}` });
+    }
+    emit(result);
+    break;
+  }
+
+  case 'open':
   case 'run':
   case 'watch': {
     const paths = resolvePaths({ ...dbOpt });
@@ -275,6 +422,26 @@ switch (command) {
     const secs = values.for === undefined ? undefined : Number(values.for);
     if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
       fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
+    }
+
+    // `avise open <file>` and `avise watch --scene <file>` are the same
+    // thing, because `open` is the word people reach for and `--scene` is
+    // the one that composes with the other watch flags. One resolves to the
+    // other here rather than growing a second path through the view.
+    const scenePath =
+      command === 'open' ? positionals[1] : (values.scene as string | undefined);
+    if (command === 'open' && scenePath === undefined) {
+      fail(
+        'open needs the scene file to reopen',
+        `Try: avise open ./.avise/scenes/my-project${SCENE_EXT}  (a scene is written from the live view with ctrl+s)`,
+      );
+    }
+    if (scenePath !== undefined) {
+      // Checked here rather than inside the view, where the message would
+      // flash past a full-screen redraw. A mistyped path is the common
+      // failure and it deserves the shell's full attention.
+      const check = loadScene(scenePath);
+      if (!check.ok) fail(check.error, 'A scene file is written from the live view with ctrl+s.');
     }
 
     // The trust level is validated before anything is launched, and the
@@ -312,7 +479,51 @@ switch (command) {
       );
     }
 
-    const prompt = positionals.slice(1).join(' ').trim();
+    // A saved setup, if one was named. Resolved before the flags are read
+    // so an explicit flag can override it: "the setup, but with sonnet" is
+    // the normal way a saved thing gets used, and a setup that could not be
+    // overridden would be a worse version of typing the flags out.
+    const savedPath = profilesPath(join(paths.repoRoot, '.avise'));
+    let fromSetup = null;
+    if (values['save-as'] !== undefined) {
+      if (command === 'watch') {
+        fail(
+          '--save-as remembers an agent being launched, and watch launches none.',
+          'Did you mean: avise run "<prompt>" --save-as "<name>"?',
+        );
+      }
+      if (values['save-as'].trim() === '') {
+        fail('--save-as needs a name', 'avise run "..." --save-as "backend refactorer"');
+      }
+    }
+    if (values.as !== undefined) {
+      if (command === 'watch') {
+        fail(
+          '--as names an agent setup to launch, and watch launches none.',
+          'Did you mean: avise run "<prompt>" --as "<name>"?',
+        );
+      }
+      const all = loadProfiles(savedPath);
+      fromSetup = findProfile(all, values.as);
+      if (fromSetup === null) {
+        fail(
+          all.length === 0
+            ? `no agent setups are saved in ${savedPath}`
+            : `no saved setup called "${values.as}"`,
+          all.length === 0
+            ? 'Save one by naming it in the launcher: avise watch, then n.'
+            : `Saved here: ${all.map((x) => x.name).join(', ')}`,
+        );
+      }
+      // The setup only fills in what was not asked for explicitly.
+      if (values.trust === undefined) trust = fromSetup.trust;
+      if (values.auth === undefined) auth = fromSetup.auth;
+    }
+
+    // `open`'s positional is the scene file, already consumed above, so it
+    // is not a prompt. Without this, `avise open x.psf` would read the path
+    // as something to say to an agent.
+    const prompt = command === 'open' ? '' : positionals.slice(1).join(' ').trim();
     if (command === 'run' && prompt === '' && values.cmd === undefined) {
       fail(
         'run needs a prompt',
@@ -326,19 +537,22 @@ switch (command) {
       );
     }
 
-    // The MCP config avise wrote, if it is there. Handing it to the child
-    // is what gives a launched agent the avise tools without the user
-    // having to configure anything -- and an agent without them is an
-    // agent this view can watch but not referee.
-    const mcpCandidate = join(paths.repoRoot, '.mcp.json');
-    const mcpConfig = existsSync(mcpCandidate) ? mcpCandidate : null;
+    // Generate a private, absolute config for this installation. It is
+    // deliberately kept under .avise rather than trusting a hand-edited
+    // project .mcp.json: the latter may point at an old package, a different
+    // machine, or a path mangled by a shell/editor encoding conversion.
+    const mcpConfig = ensureLocalMcpConfig(paths);
 
     try {
       await runWatch({
         ledger: watchLedger,
         cwd: paths.repoRoot,
         mcpConfig,
+        ...(paths.dbPath === ':memory:' ? {} : { projectRosterPath: `${paths.dbPath}.agents.json` }),
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
+        ...(values['project-name'] !== undefined ? { projectName: values['project-name'] } : {}),
+        ...(values['project-page'] === true ? { projectPage: true } : {}),
+        ...(scenePath !== undefined ? { scenePath } : {}),
         ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
         ...(command === 'run'
           ? {
@@ -346,9 +560,25 @@ switch (command) {
                 prompt,
                 trust,
                 auth,
-                ...(values.with !== undefined ? { recipeId: values.with } : {}),
-                ...(values.cmd !== undefined ? { command: values.cmd } : {}),
-                ...(values.model !== undefined ? { model: values.model } : {}),
+                ...(values.with !== undefined
+                  ? { recipeId: values.with }
+                  : fromSetup?.recipeId != null
+                    ? { recipeId: fromSetup.recipeId }
+                    : {}),
+                ...(values.cmd !== undefined
+                  ? { command: values.cmd }
+                  : fromSetup?.command != null
+                    ? { command: fromSetup.command }
+                    : {}),
+                ...(values.model !== undefined
+                  ? { model: values.model }
+                  : fromSetup?.model != null
+                    ? { model: fromSetup.model }
+                    : {}),
+                ...(values['save-as'] !== undefined
+                  ? { saveAs: values['save-as'] }
+                  : {}),
+                ...(fromSetup !== null ? { fromSetupId: fromSetup.id } : {}),
               },
             }
           : {}),
@@ -471,6 +701,25 @@ switch (command) {
     break;
   }
 
+  case 'who': {
+    const target = positionals[1];
+    if (target === undefined || target.trim() === '' || positionals.length > 2) {
+      fail('who takes one path or kind:key', 'avise who src/payments/index.ts');
+    }
+    const paths = resolvePaths({ ...dbOpt });
+    emit(
+      withLedger((ledger) =>
+        who(ledger, {
+          target,
+          repoRoot: paths.repoRoot,
+          cwd: process.cwd(),
+          json: values.json === true,
+        }),
+      ),
+    );
+    break;
+  }
+
   case 'arbitrate': {
     const conflictId = positionals[1];
     if (conflictId === undefined) {
@@ -509,6 +758,17 @@ switch (command) {
         );
       }
       // Never `emit`: stdout belongs to the MCP protocol from here on.
+      // A machine that has joined a team coordinates through it. Requiring
+      // --relay here as well would mean every agent config on every machine
+      // carried the relay address and its token, which is the hand-passing
+      // "avise team join" exists to end -- and the first time one of them was
+      // missed, that agent would coordinate with nobody and be told its scopes
+      // were free.
+      const joined = loadTeam(teamPath(resolvePaths({ ...dbOpt }).aviseDir));
+      if (joined !== null) {
+        await runMcpRelay({ url: joined.url, token: joined.token });
+        break;
+      }
       await runMcpLocal(dbOpt);
       break;
     }
@@ -525,6 +785,54 @@ switch (command) {
     // Never `emit`: stdout belongs to the MCP protocol from here on, and this
     // call does not return until the agent disconnects.
     await runMcpRelay({ url: relay.url, token });
+    break;
+  }
+
+  case 'team': {
+    const sub = positionals[1] ?? 'status';
+    switch (sub) {
+      case 'serve': {
+        const port = values.port === undefined ? 7391 : Number(values.port);
+        if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+          fail(`invalid --port "${values.port}"`, 'Give a port between 1 and 65535.');
+        }
+        // Never returns: it holds the socket until interrupted.
+        await teamServe({
+          port,
+          ...(values.host !== undefined ? { host: values.host } : {}),
+          ...(values.db !== undefined ? { db: values.db } : {}),
+          ...(values.name !== undefined ? { name: values.name } : {}),
+          ...(values['join-token'] !== undefined ? { joinToken: values['join-token'] } : {}),
+          ...(values['public-url'] !== undefined ? { publicUrl: values['public-url'] } : {}),
+        });
+        break;
+      }
+      case 'join': {
+        const code = positionals[2];
+        if (code === undefined || code.trim() === '') {
+          fail(
+            'avise team join needs the code',
+            'Paste the code the host printed, which starts with "avise1_".',
+          );
+        }
+        emit(await teamJoin(code, dbOpt));
+        break;
+      }
+      case 'status':
+        emit(await teamStatus(dbOpt));
+        break;
+      case 'code':
+        emit(teamCode(dbOpt));
+        break;
+      case 'leave':
+        emit(teamLeave(dbOpt));
+        break;
+      default:
+        fail(
+          `unknown "avise team" subcommand "${sub}"`,
+          'It takes: serve, join, status, code, leave.',
+        );
+    }
     break;
   }
 
@@ -567,4 +875,24 @@ switch (command) {
 
   default:
     fail(`unknown command "${command}"`, 'Run `avise --help` for the available commands.');
+}
+
+function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {
+  ensureDbDir(paths.dbPath);
+  const configPath = join(paths.aviseDir, 'mcp.json');
+  const dbArgument = relative(paths.repoRoot, paths.dbPath) || paths.dbPath;
+  const config = {
+    mcpServers: {
+      avise: {
+        // Invoke Node directly instead of an npm .cmd shim. MCP clients use
+        // CreateProcess-style spawning, where a .cmd file is not executable.
+        // The installed package's argv[1] is under npm's global directory;
+        // the ledger remains relative so non-ASCII repository paths are safe.
+        command: process.execPath,
+        args: [process.argv[1] ?? 'avise', 'mcp', '--db', dbArgument],
+      },
+    },
+  };
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return configPath;
 }

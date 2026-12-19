@@ -277,6 +277,175 @@ export const TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     readOnly: true,
   },
+
+  // --- the supervised network
+  //
+  // These five reach a client for the same reason the other eight do: an agent
+  // that cannot discover them cannot use them, and an agent coordinating from
+  // another machine has no other way to find out they exist.
+  {
+    name: 'declare_boundary',
+    title: 'Say what your role does and does not do',
+    description:
+      'Declare the boundary your role works inside: which scopes you may touch, which you must not, and ' +
+      'which actions you may take. avise then refuses a claim that falls outside it, and tells the human ' +
+      'why in your own words. You may narrow your boundary at any time and you may never widen it — ' +
+      'only a human can do that. If the work genuinely needs more reach, send a message saying so rather ' +
+      'than routing around the limit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: agentIdProp,
+        summary: {
+          type: 'string',
+          description:
+            'One sentence on what your role does and does not do. A human reads this when they ask why you refused something.',
+        },
+        role: { type: 'string', description: 'Optional role name, e.g. "reviewer" or "backend".' },
+        allow: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Scope key patterns you may touch, e.g. "file:src/api/**". Empty means nothing is pre-allowed.',
+        },
+        deny: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Scope key patterns you must never touch, e.g. "config:*". These win over allow.',
+        },
+        actions: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'read',
+              'write',
+              'git-commit',
+              'git-push',
+              'open-pr',
+              'merge',
+              'deploy',
+              'install-deps',
+              'spawn-agents',
+              'message',
+              'set-mission',
+            ],
+          },
+          description: 'The actions you may take. Anything absent is refused.',
+        },
+        source: {
+          type: 'string',
+          enum: ['seeded', 'agreed', 'human'],
+          description:
+            'Who set it. "agreed" is the default and is what an agent declaring its own boundary should send; only "human" may widen one.',
+        },
+      },
+      required: ['agent_id', 'summary'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'get_boundary',
+    title: 'Read the boundary you are held to',
+    description:
+      'Read the boundary currently recorded for you: the summary, the allowed and denied scope patterns, ' +
+      'and the permitted actions. Read it before you plan, not after a refusal — it is the cheapest way ' +
+      'to find out that the work you were about to do belongs to somebody else. Returns null when nothing ' +
+      'limits you yet, which is not an error.',
+    inputSchema: {
+      type: 'object',
+      properties: { agent_id: agentIdProp },
+      required: ['agent_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'send_message',
+    title: 'Say something to another agent, or to everyone',
+    description:
+      'Send a message to one agent by id or name, or to the whole project when you name no recipient. ' +
+      'This is the record of what was said, so a human can later read why the work went the way it did: ' +
+      'say the thing itself rather than that you are about to say it. Use it to hand work over, to ask ' +
+      'for a boundary you do not have, or to tell the fleet something it would otherwise discover by ' +
+      'colliding with you.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: agentIdProp,
+        to: {
+          type: 'string',
+          description:
+            'The recipient agent_id, or its registered name. Leave it out to address the whole project.',
+        },
+        subject: { type: 'string', description: 'One line on what this is about.' },
+        body: { type: 'string', description: 'The message itself. Line breaks are kept.' },
+        kind: {
+          type: 'string',
+          enum: ['ask', 'tell', 'answer', 'handoff', 'broadcast'],
+          description: 'What kind of message this is. Defaults to "tell".',
+        },
+        thread_id: {
+          type: 'string',
+          description: 'The message you are replying to, to keep a conversation together.',
+        },
+      },
+      required: ['agent_id', 'subject', 'body'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'read_messages',
+    title: 'Read what was said to you',
+    description:
+      'Read the messages addressed to you and the broadcasts to the whole project, oldest first, and ' +
+      'mark them delivered. Call it between turns: a handover you never read is a handover that did not ' +
+      'happen, and the agent waiting on your answer cannot tell the difference between refused and ' +
+      'unread. Pass all to re-read the ones you have already seen.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: agentIdProp,
+        all: {
+          type: 'boolean',
+          description: 'Include messages already delivered to you, instead of only the new ones.',
+        },
+      },
+      required: ['agent_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'request_agent',
+    title: 'Ask for another agent to be hired',
+    description:
+      'Record that this work needs another agent, and what it should be given to do. avise never hires ' +
+      'one on its own: the request is recorded for the human supervising the fleet, who launches it or ' +
+      'does not. Say why the work needs a separate agent rather than your next turn, because that is the ' +
+      'question the human is deciding. The prompt you give is what the new agent will actually be started ' +
+      'with, so write it for them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: agentIdProp,
+        role: { type: 'string', description: 'The role to hire, e.g. "reviewer" or "frontend".' },
+        reason: {
+          type: 'string',
+          description: 'Why this needs its own agent rather than your next turn.',
+        },
+        prompt: {
+          type: 'string',
+          description: 'The prompt the new agent is started with. Write it for them, not for yourself.',
+        },
+      },
+      required: ['agent_id', 'role', 'reason', 'prompt'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
 ]);
 
 export const SERVER_INSTRUCTIONS =
