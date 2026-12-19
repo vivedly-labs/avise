@@ -622,8 +622,16 @@ Issues are claimed by commenting `/assign` on them. `main` is protected: merging
 needs green CI on Linux and Windows, a CodeQL pass, and a code owner's review on
 the latest commit.
 
+**If you use avise and it got in your way, the template to use is [User
+request](https://github.com/vivedly-labs/avise/issues/new?template=user_request.yml).**
+Three questions — what you installed avise to fix, what you turned off, and
+what you wanted instead — and only the first is required. You need no repro and
+no version. When a change ships because you asked for it,
+[`CHANGELOG.md`](CHANGELOG.md) names you in the entry.
+
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — claiming work, the slash commands, what
   gets a change rejected
+- [`CHANGELOG.md`](CHANGELOG.md) — what changed, and who asked for it
 - [`docs/governance.md`](docs/governance.md) — how `main` is protected, what the
   bots do, and what the protection does not cover
 - [`docs/governance-runbook.md`](docs/governance-runbook.md) — step-by-step setup

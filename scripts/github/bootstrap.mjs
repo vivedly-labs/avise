@@ -34,6 +34,11 @@ const repo = repoArg
 const LABELS = [
   ['ai-triage', '8250df', 'Filed by the daily automated scan'],
   ['needs-triage', 'ededed', 'Not yet looked at by a maintainer'],
+  // Narrower than "a user filed it": somebody running avise asked for this.
+  // It is what makes a changelog entry owe a credit line (CHANGELOG.md), and
+  // what scripts/github/user-requests.mjs counts. A maintainer's own issue
+  // does not get it, and neither does a bot's.
+  ['from-user', '1d76db', 'Asked for by somebody running avise, not a maintainer or a bot'],
   ['do-not-merge/hold', 'b60205', 'Blocks merge via the hold-check status'],
   ['approved/infra-change', 'fbca04', 'A maintainer has reviewed this change to CI, rulesets or scripts'],
   ['security', 'b60205', 'A security finding, usually filed from a scanner alert'],
