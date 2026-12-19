@@ -8,6 +8,7 @@ refused pre-write instead of being discovered at merge.
 
 ```bash
 npm install -g @avise/cli
+avise demo
 ```
 
 ```
@@ -565,7 +566,7 @@ Running one for a team, how agents join, and a worked two-host example:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
+| `packages/cli` | `avise demo / init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
 | `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |

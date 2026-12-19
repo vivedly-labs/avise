@@ -1,10 +1,11 @@
 import { openLedger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AVISE_MD, INCLUDE_HEADER, INCLUDE_LINE, INCLUDE_PROBE } from './avise-md.js';
-import { detectAgents, type DetectedAgent } from './detect.js';
+import { configFileFor, detectAgents, type DetectedAgent } from './detect.js';
 import {
   appendLineIfAbsent,
   fileExists,
@@ -21,6 +22,16 @@ export interface InitOptions {
   db?: string;
   /** Also install the blocking PreToolUse and pre-commit hooks. */
   strict?: boolean;
+  /**
+   * Permission to edit a config outside the repository, for an agent that
+   * reads only a global one. Off by default: a command run inside a repo
+   * should not reach into the home directory unasked.
+   */
+  global?: boolean;
+  /** Set the mission in the same breath, so it is not a second command. */
+  mission?: string;
+  constraints?: readonly string[];
+  nonGoals?: readonly string[];
   home?: string;
 }
 
@@ -29,18 +40,24 @@ export interface InitResult {
   dbPath: string;
   detected: DetectedAgent[];
   changes: Change[];
+  /**
+   * Problems that do not stop `init` but will stop avise working, each with
+   * its fix. Printed last, where they are read.
+   */
+  warnings: Array<{ what: string; fix: string }>;
   /** True when nothing on disk changed, which is what a second run must do. */
   noop: boolean;
 }
 
-/** The MCP server entry avise writes into each agent's config. */
-export function serverEntry(dbPath: string): {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-} {
-  // Prefer the server we were installed alongside, so a clone works with no
-  // publish step. Fall back to the published package name.
+/**
+ * The built server binary, or null when the workspace has not been built.
+ *
+ * Returning null rather than quietly falling back matters: a config that names
+ * a server which cannot start looks correct in every way until an agent tries
+ * to use it, and then fails somewhere the user cannot see. `init` turns a null
+ * into a warning that names `npm run build`.
+ */
+export function resolveServerBin(): string | null {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
     resolve(here, '..', '..', 'server', 'dist', 'bin.js'),
@@ -52,13 +69,31 @@ export function serverEntry(dbPath: string): {
   } catch {
     // not resolvable from here; the path candidates still apply
   }
-
   for (const candidate of candidates) {
-    if (fileExists(candidate)) {
-      return { command: 'node', args: [candidate, '--db', dbPath] };
-    }
+    if (fileExists(candidate)) return candidate;
   }
-  return { command: 'npx', args: ['-y', 'avise-server', '--db', dbPath] };
+  return null;
+}
+
+/** The MCP server entry avise writes into each agent's config. */
+export function serverEntry(dbPath: string): {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+} {
+  // Prefer the server we were installed alongside, so a clone works with no
+  // publish step.
+  const bin = resolveServerBin();
+  if (bin !== null) return { command: 'node', args: [bin, '--db', dbPath] };
+
+  // Fall back to the published package. `--package` is load-bearing: the bin
+  // is named `avise-server` but the package is `@avise/server`, and `npx -y
+  // avise-server` would go looking for a package by that name — which is not
+  // ours.
+  return {
+    command: 'npx',
+    args: ['-y', '--package=@avise/server', 'avise-server', '--db', dbPath],
+  };
 }
 
 function tomlBlock(dbPath: string): string {
@@ -72,22 +107,25 @@ function tomlBlock(dbPath: string): string {
 }
 
 /** Merges the avise entry into one agent's config, leaving the rest intact. */
-function configureAgent(repoRoot: string, agent: DetectedAgent, dbPath: string): Change {
-  const path = join(repoRoot, agent.configPath);
-
+function configureAgent(configPath: string, agent: DetectedAgent, dbPath: string): Change {
   if (agent.configFormat === 'toml') {
     // A full TOML merge is more machinery than this earns. Appending a block
     // only when absent is honest and reversible, and never rewrites what is
     // already there.
-    const existing = readText(path);
+    const existing = readText(configPath);
     const block = tomlBlock(dbPath);
     if (existing !== null && /^\s*\[mcp_servers\.avise\]/m.test(existing)) {
-      return { kind: 'unchanged', path, detail: 'already has [mcp_servers.avise]' };
+      return { kind: 'unchanged', path: configPath, detail: 'already has [mcp_servers.avise]' };
     }
-    return appendLineIfAbsent(path, block, /^\s*\[mcp_servers\.avise\]/m, '# added by avise init');
+    return appendLineIfAbsent(
+      configPath,
+      block,
+      /^\s*\[mcp_servers\.avise\]/m,
+      '# added by avise init',
+    );
   }
 
-  const result = mergeJsonFile(path, (doc) => {
+  return mergeJsonFile(configPath, (doc) => {
     const key = agent.serversKey;
     const servers =
       doc[key] && typeof doc[key] === 'object' && !Array.isArray(doc[key])
@@ -96,7 +134,6 @@ function configureAgent(repoRoot: string, agent: DetectedAgent, dbPath: string):
     servers['avise'] = serverEntry(dbPath);
     doc[key] = servers;
   });
-  return result;
 }
 
 /**
@@ -106,26 +143,100 @@ function configureAgent(repoRoot: string, agent: DetectedAgent, dbPath: string):
  */
 export function init(opts: InitOptions = {}): InitResult {
   const cwd = opts.cwd ?? process.cwd();
+  const home = opts.home ?? homedir();
   const paths = resolvePaths({ cwd, ...(opts.db !== undefined ? { db: opts.db } : {}) });
   const repoRoot = paths.repoRoot;
   const dbPath = paths.dbPath;
   const changes: Change[] = [];
+  const warnings: InitResult['warnings'] = [];
+
+  // Say so before anything is written. A config naming a server that does not
+  // exist is the single most expensive failure here, because it looks fine.
+  if (resolveServerBin() === null) {
+    warnings.push({
+      what:
+        'the avise server is not built, so the config below points at the published ' +
+        'package over npx instead of your checkout',
+      fix: 'Run `npm run build` in the avise checkout, then `avise init` again.',
+    });
+  }
 
   // The ledger itself, so `avise status` works immediately after init.
   ensureDbDir(dbPath);
   const ledgerExisted = fileExists(dbPath);
   const ledger = openLedger(dbPath);
-  ledger.close();
-  changes.push(
-    ledgerExisted
-      ? { kind: 'unchanged', path: dbPath, detail: 'ledger already present' }
-      : { kind: 'created', path: dbPath, detail: 'ledger created' },
-  );
+  try {
+    changes.push(
+      ledgerExisted
+        ? { kind: 'unchanged', path: dbPath, detail: 'ledger already present' }
+        : { kind: 'created', path: dbPath, detail: 'ledger created' },
+    );
+
+    // The mission, when given. Setting it here rather than in a second command
+    // is the difference between one step and two on the path that matters.
+    const mission = (opts.mission ?? '').trim();
+    if (mission !== '') {
+      const previous = ledger.getMission();
+      if (previous !== null && previous.goal === mission) {
+        changes.push({
+          kind: 'unchanged',
+          path: `${dbPath} (mission)`,
+          detail: 'mission already set to this goal',
+        });
+      } else {
+        ledger.setMission({
+          goal: mission,
+          constraints: [...(opts.constraints ?? [])],
+          nonGoals: [...(opts.nonGoals ?? [])],
+          author: 'human',
+        });
+        changes.push({
+          kind: previous === null ? 'created' : 'updated',
+          path: `${dbPath} (mission)`,
+          detail:
+            previous === null
+              ? `mission set: ${mission}`
+              : `mission superseded; the previous one is kept on record: ${mission}`,
+        });
+      }
+    }
+  } finally {
+    ledger.close();
+  }
 
   // Agent configs.
-  const detected = detectAgents(repoRoot, opts.home);
+  const detected = detectAgents(repoRoot, home);
   for (const agent of detected) {
-    const change = configureAgent(repoRoot, agent, dbPath);
+    const configPath = configFileFor(agent, repoRoot, home);
+
+    // An agent that reads only a global config means editing a file outside
+    // the repository. That is not something a command run inside a repo should
+    // do unasked, so without --global it is reported with the exact block to
+    // paste. Writing the repo-local file instead would be worse than doing
+    // nothing: the agent never reads it, so avise would look installed and be
+    // absent.
+    if (agent.configBase === 'home' && opts.global !== true) {
+      changes.push({
+        kind: 'skipped',
+        path: configPath,
+        detail:
+          `${agent.label}: reads only this global config, which is outside the repo. ` +
+          'Re-run with --global to have avise merge into it, or paste the block below.',
+      });
+      warnings.push({
+        what: `${agent.label} was detected but not configured: its config lives outside the repo`,
+        fix:
+          `Run \`avise init --global\`, or add this to ${configPath} yourself:\n` +
+          tomlBlock(dbPath)
+            .split('\n')
+            .map((l) => `              ${l}`)
+            .join('\n')
+            .trimStart(),
+      });
+      continue;
+    }
+
+    const change = configureAgent(configPath, agent, dbPath);
     changes.push({ ...change, detail: `${agent.label}: ${change.detail}` });
   }
 
@@ -161,7 +272,7 @@ export function init(opts: InitOptions = {}): InitResult {
   }
 
   const noop = changes.every((c) => c.kind === 'unchanged' || c.kind === 'skipped');
-  return { repoRoot, dbPath, detected, changes, noop };
+  return { repoRoot, dbPath, detected, changes, warnings, noop };
 }
 
 const SYMBOL: Record<Change['kind'], string> = {
@@ -178,11 +289,9 @@ export function renderInit(result: InitResult, strict: boolean): string {
 
   if (result.detected.length === 0) {
     lines.push('  Detected agents: none.');
-    lines.push(
-      '  Nothing was wired up. avise looks for .claude/, CLAUDE.md, .cursor/, .codex/,',
-    );
-    lines.push('  AGENTS.md or ~/.claude.json. Add the MCP server by hand, or re-run after');
-    lines.push('  installing an agent.');
+    lines.push('  Nothing was wired up. Add the MCP server by hand, or re-run after');
+    lines.push('  installing an agent. avise looks for .claude/, CLAUDE.md, .cursor/,');
+    lines.push('  .codex/, AGENTS.md, ~/.claude.json, ~/.cursor/ or ~/.codex/.');
   } else {
     lines.push('  Detected agents:');
     for (const agent of result.detected) {
@@ -206,6 +315,14 @@ export function renderInit(result: InitResult, strict: boolean): string {
     lines.push('  Restart your agent so it picks up the new MCP server.');
   }
 
+  if (result.warnings.length > 0) {
+    lines.push('');
+    for (const warning of result.warnings) {
+      lines.push(`  warn  ${warning.what}`);
+      lines.push(`        fix: ${warning.fix}`);
+    }
+  }
+
   if (!strict) {
     lines.push('');
     lines.push('  avise is advisory by default: agents must choose to call it.');
@@ -213,7 +330,9 @@ export function renderInit(result: InitResult, strict: boolean): string {
   }
 
   lines.push('');
-  lines.push('  Next: set the mission so agents know why this work exists —');
+  lines.push('  Next:');
+  lines.push('    avise demo      see a real block, in one command, with no agent');
+  lines.push('    avise doctor    check this install and how to fix what is wrong');
   lines.push('    avise mission set "why this work exists" --non-goal "what is out of scope"');
 
   return lines.join('\n');
