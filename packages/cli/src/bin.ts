@@ -4,6 +4,7 @@ import { ensureDbDir, resolvePaths } from '@avise/server';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
+import { EXPORT_NOTICE, metrics } from './metrics.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
@@ -52,6 +53,8 @@ Usage:
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise metrics [--json]                     per-model coordination compliance
+  avise metrics --export                     a scrubbed bundle, to stdout, sent nowhere
   avise who <path|kind:key> [--json]         who holds this file or scope right now
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
@@ -188,6 +191,8 @@ try {
       strict: { type: 'boolean', default: false },
       agent: { type: 'string' },
       file: { type: 'string' },
+      json: { type: 'boolean', default: false },
+      export: { type: 'boolean', default: false },
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
       note: { type: 'string' },
@@ -215,7 +220,6 @@ try {
       'join-token': { type: 'string' },
       name: { type: 'string' },
       open: { type: 'boolean', default: false },
-      json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -695,6 +699,23 @@ switch (command) {
           agent: values.agent as string,
           file: values.file as string,
           repoRoot: paths.repoRoot,
+        }),
+      ),
+    );
+    break;
+  }
+
+  case 'metrics': {
+    // The notice goes to stderr so that stdout stays exactly the bundle and
+    // `avise metrics --export > bundle.json` yields a valid file.
+    if (values.export === true) process.stderr.write(`${EXPORT_NOTICE}
+`);
+    emit(
+      withLedger((ledger) =>
+        metrics(ledger, {
+          json: values.json === true,
+          export: values.export === true,
+          toolVersion: readVersion(),
         }),
       ),
     );

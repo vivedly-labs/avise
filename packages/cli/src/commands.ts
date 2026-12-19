@@ -250,6 +250,32 @@ export interface GuardOptions {
   file: string;
   repoRoot: string;
   now?: number;
+  /**
+   * Append the `write.allowed` / `write.blocked` observation. Default true:
+   * the guard is the only place avise ever sees a write, so not recording it
+   * means per-agent compliance can never be computed. Set false for a dry run.
+   */
+  record?: boolean;
+}
+
+/**
+ * Records that a write was checked, and how it came out.
+ *
+ * Deliberately swallows its own failure. A guard that cannot append must still
+ * return the verdict it computed: a measurement feature has no business
+ * turning an ALLOWED into a block, or a block into a pass.
+ */
+function recordWrite(
+  ledger: Ledger,
+  actor: string,
+  allowed: boolean,
+  payload: Record<string, unknown>,
+): void {
+  try {
+    ledger.appendEvent(actor, allowed ? 'write.allowed' : 'write.blocked', payload);
+  } catch {
+    // The verdict stands regardless. See docs/leaderboard.md.
+  }
 }
 
 /**
@@ -262,8 +288,18 @@ export function guard(ledger: Ledger, opts: GuardOptions): CommandOutput {
   const rel = toRepoRelativePosix(opts.repoRoot, opts.file);
   const normKey = `file:${rel}`;
 
+  const record = opts.record !== false;
+
   const agent = ledger.getAgent(opts.agent);
   if (!agent) {
+    if (record) {
+      recordWrite(ledger, opts.agent, false, {
+        normKey,
+        covered: false,
+        heldByOther: false,
+        reason: 'unregistered-agent',
+      });
+    }
     return {
       code: 1,
       text:
@@ -277,6 +313,16 @@ export function guard(ledger: Ledger, opts: GuardOptions): CommandOutput {
   const mine = held.filter((h) => h.agentId === agent.id);
   if (mine.length > 0) {
     const h = mine[0]!;
+    if (record) {
+      recordWrite(ledger, agent.id, true, {
+        normKey,
+        covered: true,
+        heldByOther: false,
+        operation: h.scope.operation,
+        intentId: h.intentId,
+        expiresAt: h.expiresAt,
+      });
+    }
     return {
       code: 0,
       text:
@@ -286,6 +332,14 @@ export function guard(ledger: Ledger, opts: GuardOptions): CommandOutput {
   }
 
   const others = held.filter((h) => h.agentId !== agent.id);
+  if (record) {
+    recordWrite(ledger, agent.id, false, {
+      normKey,
+      covered: false,
+      heldByOther: others.length > 0,
+      reason: others.length > 0 ? 'held-by-another-agent' : 'no-claim',
+    });
+  }
   const lines: string[] = [`DENIED  ${rel}`, ''];
   if (others.length > 0) {
     const h = others[0]!;

@@ -149,7 +149,10 @@ export const TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
     description:
       'Ask who holds one scope, what they intend to do to it in their own words, when their lease ' +
       'expires, and which decisions govern it. Call this when declare_intent blocks or warns you and ' +
-      'you need the other agent\'s full plan before deciding how to proceed. Reads only — it records nothing.\n\n' +
+      'you need the other agent\'s full plan before deciding how to proceed. It changes no claim and ' +
+      'no intent, but it is not silent: it appends one audit line recording that this scope ' +
+      'was looked up, by which agent and when, so a block that was investigated can be told ' +
+      'apart from one that was ignored.\n\n' +
       'Takes either "kind:key" or a full "kind:key=OPERATION"; the operation is ignored.',
     inputSchema: {
       type: 'object',
@@ -158,11 +161,19 @@ export const TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
           type: 'string',
           description: 'The scope to look up, e.g. "symbol:PaymentService" or "file:src/pay.ts".',
         },
+        agent_id: {
+          type: 'string',
+          description:
+            'Your agent_id. Optional, and the lookup works without it; pass it so the audit line ' +
+            'credits you with having checked, rather than recording an anonymous lookup.',
+        },
       },
       required: ['scope'],
       additionalProperties: false,
     },
-    readOnly: true,
+    // Appends one audit line, so this is not readOnly. That annotation is a
+    // promise a client shows a user, and it has to match what the tool does.
+    readOnly: false,
   },
   {
     name: 'check_conflicts',

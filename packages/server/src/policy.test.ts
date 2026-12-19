@@ -143,10 +143,20 @@ test('the thirteen referee operations are reachable by name and advertised to cl
     assert.equal(spec.inputSchema.additionalProperties, false);
   }
 
-  // The tools that must never write. read_messages is deliberately absent:
-  // reading your mail marks it delivered, so it writes.
+  // The read-only tools are the ones that must never write.
+  //
+  // query_scope is deliberately NOT among them any more: it appends one audit
+  // line recording that a scope was looked up, which is what lets the
+  // coordination metrics tell an investigated block from an ignored one. The
+  // annotation is a promise a client shows a user, so it follows the
+  // behaviour rather than the intent.
   assert.deepEqual(
     TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
-    ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary'],
+    ['check_conflicts', 'get_mission', 'get_boundary'],
+  );
+  assert.equal(
+    TOOL_SPECS.find((t) => t.name === 'query_scope')?.readOnly,
+    false,
+    'query_scope records that a lookup happened, so it cannot claim to be read-only',
   );
 });

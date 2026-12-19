@@ -8,6 +8,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { arbitrate, doctor, guard, missionSet, missionShow, status, who } from './commands.js';
+import {
+  EXPORT_NOTICE,
+  metrics,
+  scrubModel,
+  UNRECOGNIZED_MODEL,
+  type Bundle,
+} from './metrics.js';
 import { detectAgents } from './detect.js';
 import { init, renderInit } from './init.js';
 
@@ -803,6 +810,307 @@ test('avise mission set and show round-trip, and supersede keeps history', () =>
   }
 });
 
+
+// ------------------------------------------------------------------ metrics
+
+/**
+ * A ledger whose every string is deliberately recognisable. If any of these
+ * reaches an export bundle, the no-leak test below fails loudly — which is
+ * the only way to keep a promise this cheap to break.
+ */
+const SECRETS = {
+  repoDir: 'project-codename-halberd',
+  filePath: 'src/internal/acquisition/valuation-model.ts',
+  otherPath: 'src/internal/acquisition/term-sheet.ts',
+  intent: 'wire the Halberd acquisition valuation into the pricing engine',
+  task: 'HALBERD-4417',
+  agentName: 'agent_halberd_lead',
+  decision: 'Halberd pricing stays behind the unreleased flag',
+  mission: 'ship the Halberd acquisition flow before the board meeting',
+};
+
+/** Seeds a repo and ledger that exercise every metric, using those secrets. */
+async function seedMetrics(): Promise<{
+  dir: string;
+  ledger: Ledger;
+  dispose: () => void;
+}> {
+  const r = repo();
+  const dir = join(r.dir, SECRETS.repoDir);
+  mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '--quiet'], { cwd: dir, stdio: 'ignore' });
+  const ledger = ledgerIn(dir);
+  const tools = new AviseTools(new LocalBackend(ledger), policy());
+
+  const lead = await tools.registerAgent({ name: SECRETS.agentName, model: 'model-alpha-1' });
+  const other = await tools.registerAgent({ name: 'agent_b', model: 'model-beta-2' });
+  const a = lead.data.agent_id;
+  const b = other.data.agent_id;
+
+  ledger.setMission({ goal: SECRETS.mission, author: 'human' });
+  ledger.addDecision({ title: SECRETS.decision, body: SECRETS.decision, scopeKeys: [] });
+
+  // The lead declares, claims, and writes inside its claim: compliant.
+  const i1 = await tools.declareIntent({
+    agent_id: a,
+    task: SECRETS.task,
+    summary: SECRETS.intent,
+    scopes: [`file:${SECRETS.filePath}=MODIFY`],
+  });
+  await tools.claimScope({
+    agent_id: a,
+    intent_id: i1.data.intent_id,
+    scopes: [`file:${SECRETS.filePath}=MODIFY`],
+  });
+  guard(ledger, { agent: a, file: join(dir, SECRETS.filePath), repoRoot: dir });
+
+  // ... and then drifts into a file it never declared.
+  guard(ledger, { agent: a, file: join(dir, SECRETS.otherPath), repoRoot: dir });
+
+  // The other agent is blocked on the lead's file, and investigates.
+  guard(ledger, { agent: b, file: join(dir, SECRETS.filePath), repoRoot: dir });
+  await tools.queryScope({ scope: `file:${SECRETS.filePath}`, agent_id: b });
+
+  return {
+    dir,
+    ledger,
+    dispose: () => {
+      try {
+        ledger.close();
+      } catch {
+        // already closed
+      }
+      r.dispose();
+    },
+  };
+}
+
+test('guard records every write it checks, so compliance has a denominator', async () => {
+  const s = await seedMetrics();
+  try {
+    const types = s.ledger.events(0).map((e) => e.type);
+    assert.equal(types.filter((t) => t === 'write.allowed').length, 1);
+    assert.equal(types.filter((t) => t === 'write.blocked').length, 2);
+    assert.equal(types.filter((t) => t === 'scope.queried').length, 1);
+  } finally {
+    s.dispose();
+  }
+});
+
+test('guard still returns its verdict when the event cannot be recorded', async () => {
+  const s = await seedMetrics();
+  try {
+    const before = s.ledger.events(0).length;
+    const out = guard(s.ledger, {
+      agent: 'not-an-agent',
+      file: join(s.dir, SECRETS.filePath),
+      repoRoot: s.dir,
+      record: false,
+    });
+    assert.equal(out.code, 1, 'the verdict is unchanged');
+    assert.equal(s.ledger.events(0).length, before, 'and nothing was appended');
+  } finally {
+    s.dispose();
+  }
+});
+
+test('metrics reports per-model rates from the event log', async () => {
+  const s = await seedMetrics();
+  try {
+    const out = metrics(s.ledger);
+    assert.equal(out.code, 0);
+    assert.match(out.text, /COORDINATION METRICS/);
+    assert.match(out.text, /model-alpha-1/);
+    assert.match(out.text, /model-beta-2/);
+    assert.match(out.text, /queried the holder {5}1/);
+    assert.doesNotMatch(out.text, /NOT MEASURED/, 'writes were observed here');
+  } finally {
+    s.dispose();
+  }
+});
+
+test('metrics --json reports the arithmetic behind every rate', async () => {
+  const s = await seedMetrics();
+  try {
+    const out = metrics(s.ledger, { json: true });
+    const report = JSON.parse(out.text) as {
+      writesInstrumented: boolean;
+      models: Array<{
+        model: string;
+        declarationRate: { numerator: number; denominator: number; rate: number | null };
+        driftRate: { rate: number | null };
+        blocks: { total: number; byResolution: Record<string, number> };
+      }>;
+    };
+    assert.equal(report.writesInstrumented, true);
+    const alpha = report.models.find((m) => m.model === 'model-alpha-1')!;
+    assert.deepEqual(
+      { n: alpha.declarationRate.numerator, d: alpha.declarationRate.denominator },
+      { n: 1, d: 2 },
+      'one of its two writes was declared first',
+    );
+    assert.equal(alpha.driftRate.rate, 0.5);
+    const beta = report.models.find((m) => m.model === 'model-beta-2')!;
+    assert.equal(beta.blocks.total, 1);
+    assert.equal(beta.blocks.byResolution.queried_holder, 1);
+  } finally {
+    s.dispose();
+  }
+});
+
+test('metrics says plainly when no write was ever observed', async () => {
+  const r = repo();
+  try {
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    await tools.registerAgent({ name: 'agent_a', model: 'model-alpha-1' });
+    const out = metrics(ledger);
+    assert.match(out.text, /NOT MEASURED/);
+    assert.match(out.text, /avise init --strict/);
+    assert.match(out.text, /never "compliant"/, 'n\\/a must never read as a pass');
+    assert.match(out.text, /n\/a/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('metrics on an empty ledger is not an error', async () => {
+  const r = repo();
+  try {
+    const ledger = ledgerIn(r.dir);
+    const out = metrics(ledger);
+    assert.equal(out.code, 0);
+    assert.match(out.text, /nothing to measure/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+// ------------------------------------------------------- the privacy contract
+
+test('the export bundle contains none of the repo, path, intent or scope text', async () => {
+  const s = await seedMetrics();
+  try {
+    const out = metrics(s.ledger, { export: true, now: 1_765_000_000_000 });
+    const text = out.text;
+
+    // Every secret, and every fragment of one that could identify it. The
+    // assertion is about the BYTES, not about which fields we remembered to
+    // leave out: a field added later cannot sneak a path through.
+    const forbidden = [
+      SECRETS.repoDir,
+      SECRETS.filePath,
+      SECRETS.otherPath,
+      SECRETS.intent,
+      SECRETS.task,
+      SECRETS.agentName,
+      SECRETS.decision,
+      SECRETS.mission,
+      'valuation-model',
+      'term-sheet',
+      'acquisition',
+      'halberd',
+      'Halberd',
+      'HALBERD',
+      'file:',
+      'src/',
+      s.dir,
+      'agent_b',
+    ];
+    for (const secret of forbidden) {
+      assert.ok(
+        !text.includes(secret),
+        `the bundle must not contain ${JSON.stringify(secret)}:\n${text}`,
+      );
+    }
+
+    // Nor any uuid, which is an agent, intent, claim or conflict id.
+    assert.doesNotMatch(
+      text,
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+      'no identifier of any kind leaves the machine',
+    );
+    // Nor a Windows or POSIX absolute path.
+    assert.doesNotMatch(text, /[A-Za-z]:\\/, 'no absolute path');
+    assert.doesNotMatch(text, /(^|[^:])\/[A-Za-z]/m, 'no POSIX path');
+
+    // And what it DOES carry is exactly the allow-list, nothing beside.
+    const bundle = JSON.parse(text) as Bundle;
+    assert.deepEqual(Object.keys(bundle).sort(), [
+      'bundle_version',
+      'events_considered',
+      'generated_on',
+      'metrics_schema_version',
+      'models',
+      'resolution_window_ms',
+      'tool',
+      'tool_version',
+      'window_hours',
+      'writes_instrumented',
+    ]);
+    assert.deepEqual(Object.keys(bundle.models[0]!).sort(), [
+      'agents',
+      'blocks',
+      'claims',
+      'declaration_rate',
+      'drift_rate',
+      'honor_rate',
+      'model',
+      'writes',
+    ]);
+    assert.deepEqual(
+      bundle.models.map((m) => m.model),
+      ['model-alpha-1', 'model-beta-2'],
+      'the model is the only free text, and it survives intact when it is safe',
+    );
+    assert.equal(bundle.generated_on, '2025-12-06', 'day precision, not a millisecond');
+  } finally {
+    s.dispose();
+  }
+});
+
+test('a model string that could carry a path is replaced, not emitted', () => {
+  assert.equal(scrubModel('claude-opus-5'), 'claude-opus-5');
+  assert.equal(scrubModel('us.anthropic.claude_v2+beta'), 'us.anthropic.claude_v2+beta');
+  for (const hostile of [
+    'src/internal/acquisition/valuation-model.ts',
+    'C:\\repos\\halberd\\model',
+    'model for project halberd',
+    'file:src/pay.ts=MODIFY',
+    'a'.repeat(65),
+    '',
+  ]) {
+    assert.equal(scrubModel(hostile), UNRECOGNIZED_MODEL, `rejected: ${hostile}`);
+  }
+});
+
+test('two unsafe model strings merge into one row rather than two anonymous ones', async () => {
+  const r = repo();
+  try {
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    await tools.registerAgent({ name: 'agent_a', model: 'secret/path/one' });
+    await tools.registerAgent({ name: 'agent_b', model: 'secret/path/two' });
+    const bundle = JSON.parse(metrics(ledger, { export: true }).text) as Bundle;
+    assert.deepEqual(
+      bundle.models.map((m) => [m.model, m.agents]),
+      [[UNRECOGNIZED_MODEL, 2]],
+    );
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('the export notice says, in the user\'s words, that nothing was sent', () => {
+  assert.match(EXPORT_NOTICE, /sent it NOWHERE/);
+  assert.match(EXPORT_NOTICE, /no uploader/);
+  assert.match(EXPORT_NOTICE, /docs\/leaderboard\.md/);
+});
+
+
 // ------------------------------------------------------------------ version
 
 /**
@@ -868,6 +1176,7 @@ test('--help and a bare invocation are unchanged by the version fix', () => {
   const bare = runCli([]);
   assert.equal(bare.status, 2);
   assert.match(bare.stdout, /Usage:/);
+
 });
 
 // -------------------------------------------------------------- saved setups

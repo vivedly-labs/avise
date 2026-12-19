@@ -175,19 +175,22 @@ Restart your agent, then watch it:
 ```bash
 avise status    # agents, held scopes, expiring leases, open conflicts
 avise watch     # the same, live, with a pet per agent
+avise metrics   # per-model: declaration rate, honour rate, drift, resolutions
 avise doctor    # checks the install and says how to fix what is wrong
 ```
 
-`avise run` automatically starts a private local MCP bridge for the launched
-agent. You do not need to create `.mcp.json` or configure a server by hand.
-For a shared team ledger, run the same bridge in authenticated HTTP mode:
+`avise metrics` reads the append-only audit log and reports how well each
+agent model coordinates: whether it declared before it wrote, whether it
+stayed inside what it claimed, and what it did when it was blocked.
+`avise metrics --export` prints a scrubbed submission bundle to stdout and
+sends it nowhere — model names, counts and rates, with no repository name, no
+file path, no scope key, no intent text and no code. Opt-in, inspectable,
+manual. The methodology, including what it fails to measure, is in
+[`docs/leaderboard.md`](docs/leaderboard.md).
 
-```bash
-avise mcp --http --host 0.0.0.0 --port 7391 --token <team-token>
-```
-
-Team clients connect to `http://<host>:7391/mcp` with that bearer token. Put it
-behind TLS or a private network before exposing it beyond a trusted LAN.
+Writes are visible to avise only through the guard hook, which `avise init`
+does not install by default. Without it the rates read `n/a`, which means
+"not observed" and never "compliant".
 
 ## Running agents from avise
 
@@ -565,13 +568,15 @@ Running one for a team, how agents join, and a worked two-host example:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
+| `packages/cli` | `avise init / status / metrics / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
 | `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
 Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
+The coordination leaderboard, its measures and its privacy contract:
+[`docs/leaderboard.md`](docs/leaderboard.md).
 
 ## Benchmark
 
