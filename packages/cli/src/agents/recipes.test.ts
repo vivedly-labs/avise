@@ -121,8 +121,13 @@ test('each trust level maps to a real permission setting', () => {
     return plan.argv[plan.argv.indexOf('--sandbox') + 1] as string;
   };
   assert.equal(sandbox('read'), 'read-only');
-  assert.equal(sandbox('edits'), 'workspace-write');
-  assert.equal(sandbox('all'), 'danger-full-access');
+  // Codex rejects --approve-for-me together with --sandbox, so the edits
+  // recipe uses the approval flag and intentionally has no sandbox value.
+  const edits = CODEX_RECIPE.plan('codex', req({ trust: 'edits' }));
+  assert.ok(edits.argv.includes('--approve-for-me'));
+  assert.equal(edits.argv.includes('--sandbox'), false);
+  const all = CODEX_RECIPE.plan('codex', req({ trust: 'all' }));
+  assert.ok(all.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
 });
 
 test('read is never the level that can write', () => {
@@ -172,6 +177,30 @@ test('codex is told to read its prompt from stdin', () => {
   assert.equal(plan.argv[plan.argv.length - 1], '-');
 });
 
+test('codex puts sandbox options before exec so resume accepts them', () => {
+  const first = CODEX_RECIPE.plan('codex', req({ resume: false, trust: 'read' }));
+  const next = CODEX_RECIPE.plan('codex', req({ resume: true, trust: 'all' }));
+  const firstExec = first.argv.indexOf('exec');
+  const nextExec = next.argv.indexOf('exec');
+  assert.ok(first.argv.indexOf('--sandbox') < firstExec);
+  assert.ok(next.argv.indexOf('--dangerously-bypass-approvals-and-sandbox') < nextExec);
+  assert.ok(next.argv.indexOf('resume') > nextExec);
+  assert.ok(next.argv.indexOf(req().sessionId) > next.argv.indexOf('resume'));
+});
+
+test('codex avoids an approval prompt that a managed process cannot answer', () => {
+  const read = CODEX_RECIPE.plan('codex', req({ trust: 'read' }));
+  const edits = CODEX_RECIPE.plan('codex', req({ trust: 'edits' }));
+  const all = CODEX_RECIPE.plan('codex', req({ trust: 'all' }));
+  assert.ok(edits.argv.includes('--approve-for-me'));
+  assert.ok(read.argv.includes('--sandbox'));
+  assert.ok(!read.argv.includes('--approve-for-me'));
+  assert.ok(!edits.argv.includes('--sandbox'));
+  assert.ok(!all.argv.includes('--approve-for-me'));
+  assert.ok(!all.argv.includes('--sandbox'));
+  assert.ok(all.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
+});
+
 test('a launched agent is told its own avise name, and told nobody is watching', () => {
   const plan = CLAUDE_RECIPE.plan('claude', req({ agentName: 'claude-9f2a' }));
   assert.equal(plan.env['AVISE_AGENT_NAME'], 'claude-9f2a');
@@ -185,6 +214,9 @@ test('the mcp config is passed only when there is one', () => {
   assert.ok(!CLAUDE_RECIPE.plan('claude', req()).argv.includes('--mcp-config'));
   const withIt = CLAUDE_RECIPE.plan('claude', req({ mcpConfig: '/repo/.mcp.json' }));
   assert.equal(withIt.argv[withIt.argv.indexOf('--mcp-config') + 1], '/repo/.mcp.json');
+  const codex = CODEX_RECIPE.plan('codex', req({ mcpConfig: '/repo/.avise/mcp.json' }));
+  assert.ok(codex.argv.some((arg) => arg.startsWith('mcp_servers.avise.command=')));
+  assert.ok(codex.argv.some((arg) => arg.startsWith('mcp_servers.avise.args=')));
 });
 
 test("avise's own tools are allowed at every trust level, or nothing can register", () => {

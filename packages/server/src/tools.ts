@@ -12,7 +12,15 @@ import {
   type Scope,
   type Verdict,
 } from '@avise/core';
+import type { AgentBoundary, MessageRow } from '@avise/ledger';
 import type { LedgerBackend } from './backend/types.js';
+import {
+  BOUNDARY_ACTIONS,
+  checkAction,
+  checkScopes,
+  isNarrowing,
+  type BoundaryAction,
+} from './boundary.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 
 /** The verdict vocabulary the tools speak, which is not core's. */
@@ -98,6 +106,13 @@ export interface ClaimScopeResult {
   denied: Array<{ scope: string; holder: string; expires_at: number }>;
   lease_seconds: number;
   expires_at: number | null;
+  /**
+   * Scopes refused by this agent's own boundary rather than by another agent.
+   *
+   * Separate from `denied` on purpose: `denied` clears when a holder
+   * finishes, and this never does.
+   */
+  out_of_bounds?: Array<{ scope: string; reason: string }>;
 }
 
 export interface QueryScopeResult {
@@ -138,6 +153,27 @@ export interface AnnounceDoneResult {
 export interface SetMissionResult {
   mission_id: string;
   superseded?: string;
+}
+
+export interface BoundaryPayload {
+  summary: string;
+  role: string | null;
+  allow: string[];
+  deny: string[];
+  actions: string[];
+  source: string;
+}
+
+export interface MessagePayload {
+  id: string;
+  thread_id: string;
+  from: string;
+  /** null means it went to the whole fleet. */
+  to: string | null;
+  kind: string;
+  subject: string;
+  body: string;
+  sent_at: number;
 }
 
 export class ToolError extends Error {
@@ -232,6 +268,38 @@ function renderInvalid(invalid: InvalidScopePayload[]): string {
     lines.push(`    problem: ${i.error}`);
     lines.push(`    fix:     ${i.hint}`);
   }
+  return lines.join('\n');
+}
+
+function toBoundaryPayload(b: AgentBoundary): BoundaryPayload {
+  return {
+    summary: b.summary,
+    role: b.role,
+    allow: [...b.allow],
+    deny: [...b.deny],
+    actions: [...b.actions],
+    source: b.source,
+  };
+}
+
+function toMessagePayload(m: MessageRow, from: string, to: string | null): MessagePayload {
+  return {
+    id: m.id,
+    thread_id: m.threadId,
+    from,
+    to,
+    kind: m.kind,
+    subject: m.subject,
+    body: m.body,
+    sent_at: m.sentAt,
+  };
+}
+
+function renderBoundary(b: AgentBoundary): string {
+  const lines = ['BOUNDARY', `  ${b.summary}`];
+  lines.push(b.allow.length > 0 ? `  May touch:   ${b.allow.join(', ')}` : '  May touch:   anything not denied');
+  if (b.deny.length > 0) lines.push(`  Never touch: ${b.deny.join(', ')}`);
+  lines.push(`  May do:      ${b.actions.length > 0 ? b.actions.join(', ') : '(nothing)'}`);
   return lines.join('\n');
 }
 
@@ -392,6 +460,17 @@ export class AviseTools {
 
     const scopeList = `  You declared:\n${scopes.map((s) => `    ${s.raw}`).join('\n')}`;
 
+    // Said here as well as enforced at claim time, because an agent that
+    // learns its plan is out of bounds while it is still a plan can replan.
+    // One that learns it at claim_scope has already done the thinking.
+    const outside = checkScopes(await this.ledger.getBoundary(agent.id), scopes).refused;
+    const boundaryWarning =
+      outside.length === 0
+        ? ''
+        : `OUTSIDE YOUR ROLE  ${outside.length} of the scopes you declared will not be granted\n\n` +
+          outside.map((o) => `    ${o.scope.raw}\n      ${o.verdict.reason}`).join('\n') +
+          '\n\n  Replan now rather than at claim_scope: this will not clear with time.';
+
     return {
       data: {
         intent_id: intent.id,
@@ -405,6 +484,7 @@ export class AviseTools {
       },
       text: join(
         `${headline}\n\n${scopeList}`,
+        boundaryWarning,
         conflicts.map((c) => c.message).join('\n\n'),
         renderInvalid(invalid.map((i) => ({ ...i }))),
         renderDecisions(decisions),
@@ -451,13 +531,32 @@ export class AviseTools {
       );
     }
 
+    // The boundary is checked here, on the grant path, and not only when the
+    // intent was declared. Declaring is cheap talk; this is the call that
+    // hands out permission, so this is the call that has to be able to say
+    // no. Checking only at declare_intent would leave claim_scope as a way
+    // round it for anyone who declared before a boundary was set.
+    const boundary = await this.ledger.getBoundary(agent.id);
+    const { inside, refused } = checkScopes(boundary, scopes);
+    if (refused.length > 0) {
+      await this.ledger.appendEvent(agent.id, 'boundary.refused', {
+        intentId: intent.id,
+        scopes: refused.map((r) => r.scope.raw),
+        rules: refused.map((r) => r.verdict.rule),
+      });
+    }
+    const outOfBounds = refused.map((r) => ({ scope: r.scope.raw, reason: r.verdict.reason }));
+
     const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
-    const granted = await this.ledger.grantClaims({
-      agentId: agent.id,
-      intentId: intent.id,
-      scopes,
-      leaseSeconds,
-    });
+    const granted =
+      inside.length === 0
+        ? { claimed: [], denied: [] }
+        : await this.ledger.grantClaims({
+            agentId: agent.id,
+            intentId: intent.id,
+            scopes: inside,
+            leaseSeconds,
+          });
 
     const claimed = granted.claimed.map((c) => c.raw);
     const denied = granted.denied.map((d) => ({
@@ -489,10 +588,29 @@ export class AviseTools {
           '\n\n  Do NOT write to a denied scope.',
       );
     }
+    if (outOfBounds.length > 0) {
+      // Spelled out as its own block, never mixed in with DENIED. The two
+      // look alike and the correct response is opposite: a denied scope is
+      // held by somebody and clears when they finish, while an out-of-bounds
+      // scope will never clear, because nothing is holding it. An agent that
+      // confuses them waits forever for a lease that does not exist.
+      blocks.push(
+        `OUT OF BOUNDS  ${outOfBounds.length} scope${outOfBounds.length === 1 ? '' : 's'} your role does not cover\n\n` +
+          outOfBounds.map((o) => `    ${o.scope}\n      ${o.reason}`).join('\n') +
+          '\n\n  This is not a conflict. Waiting will not clear it, and no retry will ' +
+          'change it. Hand this work to an agent whose role covers it, or ask the human.',
+      );
+    }
     if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
 
     return {
-      data: { claimed, denied, lease_seconds: leaseSeconds, expires_at: expiresAt },
+      data: {
+        claimed,
+        denied,
+        lease_seconds: leaseSeconds,
+        expires_at: expiresAt,
+        ...(outOfBounds.length > 0 ? { out_of_bounds: outOfBounds } : {}),
+      },
       text: join(...blocks),
     };
   }
@@ -750,6 +868,284 @@ export class AviseTools {
         `MISSION SET  ${decision.id}${previous ? `\n\n  Supersedes ${previous.id}. The previous mission is kept on record, not overwritten.` : ''}`,
         renderMission(mission),
         'Every declare_intent response from now on carries this, unprompted.',
+      ),
+    };
+  }
+
+
+  // ------------------------------------------------------- declare_boundary
+
+  /**
+   * Fix what this agent may touch, for the rest of its life.
+   *
+   * Called once, early, by the agent itself after it has read its own role
+   * description — and seeded by whoever launched it, so that an agent which
+   * never calls this is still bounded. Both paths land here; `source` says
+   * which one it was.
+   *
+   * Narrowing is always accepted. Widening is refused, and the refusal is
+   * the point of the whole feature: an agent that has talked itself into
+   * needing `git-push` is exactly the agent that must not be able to grant
+   * it to itself.
+   */
+  async declareBoundary(input: {
+    agent_id: string;
+    summary: string;
+    role?: string;
+    allow?: string[];
+    deny?: string[];
+    actions?: string[];
+    source?: 'seeded' | 'agreed' | 'human';
+  }): Promise<ToolResult<BoundaryPayload>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const summary = (input.summary ?? '').trim();
+    if (summary === '') {
+      throw new ToolError(
+        'summary is required',
+        'Say in one sentence what your role does and does not do. This is what a human reads when they ask why you refused something.',
+      );
+    }
+
+    const next = {
+      allow: (input.allow ?? []).map((s) => String(s).trim()).filter((s) => s !== ''),
+      deny: (input.deny ?? []).map((s) => String(s).trim()).filter((s) => s !== ''),
+      actions: (input.actions ?? [])
+        .map((s) => String(s).trim().toLowerCase())
+        .filter((s): s is BoundaryAction => (BOUNDARY_ACTIONS as readonly string[]).includes(s)),
+    };
+
+    const source = input.source ?? 'agreed';
+    const current = await this.ledger.getBoundary(agent.id);
+    if (current !== null && source !== 'human') {
+      const narrowing = isNarrowing(current, next);
+      if (!narrowing.ok) {
+        await this.ledger.appendEvent(agent.id, 'boundary.refused', {
+          attempted: next,
+          why: narrowing.why,
+        });
+        throw new ToolError(
+          `that boundary is wider than the one you already have: ${narrowing.why}`,
+          'An agent may narrow its own boundary and may never widen it. ' +
+            'If the work genuinely needs more reach, say so in a message to the ' +
+            'orchestrator and let a human widen it — do not route around it.',
+        );
+      }
+    }
+
+    const saved = await this.ledger.setBoundary({
+      agentId: agent.id,
+      role: input.role ?? current?.role ?? null,
+      summary,
+      ...next,
+      source,
+    });
+
+    return {
+      data: toBoundaryPayload(saved),
+      text: join(
+        `BOUNDARY SET  ${agent.name}\n\n  ${saved.summary}`,
+        saved.allow.length > 0 ? `  You may touch:\n${saved.allow.map((a) => `    ${a}`).join('\n')}` : '  You may touch: anything not denied below.',
+        saved.deny.length > 0 ? `  You may never touch:\n${saved.deny.map((d) => `    ${d}`).join('\n')}` : '',
+        `  You may: ${saved.actions.length > 0 ? saved.actions.join(', ') : '(nothing)'}`,
+        'This is checked on every claim_scope. You can narrow it later; you cannot widen it.',
+      ),
+    };
+  }
+
+  async getBoundary(input: { agent_id: string }): Promise<ToolResult<BoundaryPayload | null>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const boundary = await this.ledger.getBoundary(agent.id);
+    if (boundary === null) {
+      return {
+        data: null,
+        text: 'BOUNDARY  (none set)\n\n  Nothing limits your scopes yet. Call declare_boundary with what your role does and does not do.',
+      };
+    }
+    return { data: toBoundaryPayload(boundary), text: renderBoundary(boundary) };
+  }
+
+  // ---------------------------------------------------------- send_message
+
+  /**
+   * Say something to another agent, or to the fleet.
+   *
+   * Delivery is somebody else's job. This records the message and returns;
+   * whoever is running the recipient picks it up and puts it in front of
+   * them. That split is what makes the network supervised rather than
+   * autonomous: there is a moment, between "sent" and "delivered", in which
+   * a human can read the message and stop it, and that moment exists because
+   * the sender does not get to reach into the recipient.
+   */
+  async sendMessage(input: {
+    agent_id: string;
+    to?: string;
+    subject: string;
+    body: string;
+    kind?: string;
+    thread_id?: string;
+  }): Promise<ToolResult<MessagePayload>> {
+    const agent = await this.#requireAgent(input.agent_id);
+
+    const gate = checkAction(await this.ledger.getBoundary(agent.id), 'message');
+    if (!gate.allowed) throw new ToolError(gate.reason, 'Report to whoever launched you instead.');
+
+    const subject = (input.subject ?? '').trim();
+    const body = (input.body ?? '').trim();
+    if (subject === '' || body === '') {
+      throw new ToolError(
+        'subject and body are both required',
+        'Write the subject as a one-line summary and the body as what you actually want the other agent to know or do.',
+      );
+    }
+
+    // Addressed by name or by id, because an agent knows its colleagues by
+    // the names it sees in conflict messages, not by their UUIDs.
+    let to: string | null = null;
+    const wanted = (input.to ?? '').trim();
+    if (wanted !== '' && wanted !== '*' && wanted.toLowerCase() !== 'all') {
+      const everyone = await this.ledger.agentsByName(wanted);
+      const match = everyone[0];
+      if (match === undefined) {
+        throw new ToolError(
+          `no agent called "${wanted}" is registered`,
+          'Send to the exact name the other agent registered under, or omit `to` to broadcast to the whole fleet.',
+        );
+      }
+      to = match.id;
+    }
+
+    const kinds = ['ask', 'tell', 'answer', 'handoff', 'broadcast'] as const;
+    const kind = kinds.find((k) => k === (input.kind ?? '').toLowerCase());
+
+    const message = await this.ledger.sendMessage({
+      fromAgentId: agent.id,
+      toAgentId: to,
+      subject,
+      body,
+      ...(kind !== undefined ? { kind } : {}),
+      ...(input.thread_id !== undefined ? { threadId: input.thread_id } : {}),
+    });
+
+    return {
+      data: toMessagePayload(message, agent.name, wanted === '' ? null : wanted),
+      text: join(
+        `SENT  ${to === null ? 'to the whole fleet' : `to ${wanted}`}\n\n  ${subject}`,
+        '  It is queued, not delivered: the supervisor running the recipient hands it over, ' +
+          'and a human can read it first. Keep working; check read_messages for a reply.',
+      ),
+    };
+  }
+
+  /**
+   * Read what the fleet has said to you.
+   *
+   * Marks what it returns as delivered, so the same message is not handed
+   * over twice. An agent that wants the history rather than the inbox passes
+   * `all`, which reads without consuming.
+   */
+  async readMessages(input: {
+    agent_id: string;
+    all?: boolean;
+  }): Promise<ToolResult<{ messages: MessagePayload[] }>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const names = new Map<string, string>();
+    const nameOf = async (id: string | null): Promise<string | null> => {
+      if (id === null) return null;
+      const cached = names.get(id);
+      if (cached !== undefined) return cached;
+      const found = await this.ledger.getAgent(id);
+      const name = found?.name ?? id.slice(0, 8);
+      names.set(id, name);
+      return name;
+    };
+
+    const rows =
+      input.all === true
+        ? (await this.ledger.messages(0, 200)).filter(
+            (m) => m.toAgentId === agent.id || m.toAgentId === null || m.fromAgentId === agent.id,
+          )
+        : await this.ledger.undeliveredFor(agent.id);
+
+    const payloads: MessagePayload[] = [];
+    for (const row of rows) {
+      payloads.push(toMessagePayload(row, (await nameOf(row.fromAgentId)) ?? '?', await nameOf(row.toAgentId)));
+      if (input.all !== true) await this.ledger.markDelivered(row.id, agent.id);
+    }
+
+    if (payloads.length === 0) {
+      return { data: { messages: [] }, text: 'INBOX  empty\n\n  Nothing is waiting for you. Carry on.' };
+    }
+
+    const blocks = payloads.map(
+      (m) =>
+        `  from ${m.from}${m.to === null ? ' (to everyone)' : ''}  ${m.kind}\n` +
+        `  ${m.subject}\n` +
+        m.body
+          .split('\n')
+          .map((l) => `    ${l}`)
+          .join('\n'),
+    );
+    return {
+      data: { messages: payloads },
+      text: join(
+        `INBOX  ${payloads.length} message${payloads.length === 1 ? '' : 's'}`,
+        blocks.join('\n\n'),
+        'Reply with send_message. If a message asks for work outside your boundary, say so rather than doing it.',
+      ),
+    };
+  }
+
+  // ---------------------------------------------------------- request_agent
+
+  /**
+   * Ask for a colleague.
+   *
+   * An agent cannot start a process, and giving it the ability would make
+   * the fleet unbounded in the one dimension that costs real money. What it
+   * can do is say what is missing and why, and let whoever owns the fleet
+   * launch it. The request is a row, so "the orchestrator decided it needed
+   * two coders" is answerable afterwards, and so is "and the human said no".
+   */
+  async requestAgent(input: {
+    agent_id: string;
+    role: string;
+    reason: string;
+    prompt: string;
+  }): Promise<ToolResult<{ request_id: string; role: string; status: string }>> {
+    const agent = await this.#requireAgent(input.agent_id);
+
+    const gate = checkAction(await this.ledger.getBoundary(agent.id), 'spawn-agents');
+    if (!gate.allowed) {
+      throw new ToolError(
+        gate.reason,
+        'Only an orchestrating role builds the fleet. Send a message to the orchestrator asking for what you need.',
+      );
+    }
+
+    const role = (input.role ?? '').trim();
+    const reason = (input.reason ?? '').trim();
+    const prompt = (input.prompt ?? '').trim();
+    if (role === '' || reason === '' || prompt === '') {
+      throw new ToolError(
+        'role, reason and prompt are all required',
+        'role is the catalog id (planner, frontend-coder, backend-coder, coding, github, security, idea, competitor, customer-sentiment). ' +
+          'reason is why this agent is needed. prompt is the brief it starts with.',
+      );
+    }
+
+    const row = await this.ledger.requestAgent({
+      requestedBy: agent.id,
+      role,
+      reason,
+      prompt,
+    });
+
+    return {
+      data: { request_id: row.id, role: row.role, status: row.status },
+      text: join(
+        `REQUESTED  ${role}\n\n  ${reason}`,
+        '  avise will launch it and the new agent will introduce itself by message. ' +
+          'Do not wait idle: carry on, and check read_messages.',
       ),
     };
   }
