@@ -14,6 +14,8 @@ import { plainUi, type Ui } from './ui/index.js';
 export interface CommandOutput {
   text: string;
   code: number;
+  /** Diagnostics, which go to stderr rather than stdout. */
+  stderr?: string;
 }
 
 // ------------------------------------------------------------------- status

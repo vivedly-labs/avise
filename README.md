@@ -489,6 +489,51 @@ That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
 `pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
 honours `AVISE_SKIP=1` so a human is never trapped.
 
+## Verify
+
+avise records what agents promise. `avise verify` checks whether they kept
+the promise:
+
+```bash
+avise verify <intent-id>              # against the index
+avise verify <intent-id> --range main...HEAD
+```
+
+```
+TRESPASS  agent_a declared 2 file scopes
+
+  intent   a8a69b49-82f0-41a5-b9af-a64cc1668791
+  summary  add retry wrapper to payment failures
+
+  trespass   file:src/config.ts
+              undeclared, and held by agent_b for another 29m
+  undeclared file:src/rogue.ts
+  unused     file:src/never.ts
+              declared and claimed, but never changed
+```
+
+Three kinds of drift, and they are not equally serious. **undeclared** is
+touched but never declared — usually harmless. **unused** is declared and
+claimed but never touched: a claim that blocked other agents for nothing, and
+the reason a fleet mysteriously slows down. **trespass** is undeclared *and*
+held by another agent — a write over work somebody else had a lease on, which
+is the exact failure avise exists to prevent.
+
+Deterministic, with no model anywhere in it: a diff and a scope list are both
+exact, and a judgement call about whether a change "counts" would make the
+honor rate unauditable. Exit 0 when nothing drifted, 1 when something did, so
+it can sit in CI.
+
+`guard` is the pre-write check; `verify` is its post-hoc counterpart.
+
+**This verifies file paths, not operation types.** Git's name-only diff cannot
+tell whether an existing file was modified, replaced or extended, so the
+report does not claim to verify that distinction. It also checks only `file:`
+scopes so far: mapping a changed line range back to a `symbol:` or `interface:`
+scope needs containment analysis over a parsed tree, which is not built yet.
+The command names the scopes it could not check rather than letting its
+silence read as a pass.
+
 ## Policy
 
 Optional, at `.avise/policy.toml`:
