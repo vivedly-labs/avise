@@ -1,4 +1,5 @@
 import type { Conflict, IntentStatus } from '@avise/core';
+import type { AgentBoundary, MessageRow } from '@avise/ledger';
 import type { LedgerBackend } from './backend/types.js';
 import {
   RELAY_RPC_PREFIX,
@@ -222,6 +223,11 @@ const asObject = (v: unknown, what: string): Record<string, unknown> => {
   return v as Record<string, unknown>;
 };
 
+const asNumber = (v: unknown, what: string): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${what} must be a number`);
+  return v;
+};
+
 const asStringArray = (v: unknown, what: string): string[] => {
   if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) {
     throw new Error(`${what} must be an array of strings`);
@@ -381,6 +387,79 @@ async function dispatch(backend: LedgerBackend, method: string, args: Args): Pro
         asString(args[1], 'type'),
         args[2] ?? null,
       );
+
+    // --- the agent network
+    //
+    // Validated here the same way as everything above, and for the same
+    // reason: these arrive as positional JSON from another machine, so a
+    // field that is the wrong shape has to be refused before it reaches
+    // SQLite, where the message would name a bind parameter instead of a
+    // field.
+
+    case 'agentsByName':
+      return backend.agentsByName(asString(args[0], 'name'));
+
+    case 'sendMessage': {
+      const input = asObject(args[0], 'sendMessage input');
+      const to = input['toAgentId'];
+      return backend.sendMessage({
+        fromAgentId: asString(input['fromAgentId'], 'fromAgentId'),
+        subject: asString(input['subject'], 'subject'),
+        body: asString(input['body'], 'body'),
+        ...(to === null || to === undefined ? {} : { toAgentId: asString(to, 'toAgentId') }),
+        ...(typeof input['kind'] === 'string'
+          ? { kind: input['kind'] as MessageRow['kind'] }
+          : {}),
+        ...(typeof input['threadId'] === 'string' ? { threadId: input['threadId'] } : {}),
+      });
+    }
+
+    case 'undeliveredFor':
+      return backend.undeliveredFor(asString(args[0], 'agentId'));
+
+    case 'messages':
+      return backend.messages(
+        args[0] === undefined || args[0] === null ? undefined : asNumber(args[0], 'sinceMs'),
+        args[1] === undefined || args[1] === null ? undefined : asNumber(args[1], 'limit'),
+      );
+
+    case 'markDelivered':
+      return backend.markDelivered(
+        asString(args[0], 'messageId'),
+        asString(args[1], 'toAgentId'),
+      );
+
+    case 'setBoundary': {
+      const input = asObject(args[0], 'setBoundary input');
+      const role = input['role'];
+      return backend.setBoundary({
+        agentId: asString(input['agentId'], 'agentId'),
+        summary: asString(input['summary'], 'summary'),
+        source: asString(input['source'], 'source') as AgentBoundary['source'],
+        ...(role === null || role === undefined ? {} : { role: asString(role, 'role') }),
+        ...(Array.isArray(input['allow']) ? { allow: asStringArray(input['allow'], 'allow') } : {}),
+        ...(Array.isArray(input['deny']) ? { deny: asStringArray(input['deny'], 'deny') } : {}),
+        ...(Array.isArray(input['actions'])
+          ? { actions: asStringArray(input['actions'], 'actions') }
+          : {}),
+      });
+    }
+
+    case 'getBoundary':
+      return backend.getBoundary(asString(args[0], 'agentId'));
+
+    case 'requestAgent': {
+      const input = asObject(args[0], 'requestAgent input');
+      return backend.requestAgent({
+        requestedBy: asString(input['requestedBy'], 'requestedBy'),
+        role: asString(input['role'], 'role'),
+        reason: asString(input['reason'], 'reason'),
+        prompt: asString(input['prompt'], 'prompt'),
+      });
+    }
+
+    case 'pendingAgentRequests':
+      return backend.pendingAgentRequests();
 
     default:
       throw new Error(`the relay does not expose ${method}`);

@@ -16,7 +16,8 @@ import type { BackendConfig, LedgerBackend } from './backend/types.js';
 import { SERVER_INSTRUCTIONS, TOOL_SPECS } from './descriptions.js';
 import { ensureDbDir, resolvePaths, type ResolvedPaths } from './paths.js';
 import { loadPolicy, type Policy } from './policy.js';
-import { AviseTools, ToolError, type ToolResult } from './tools.js';
+import { AviseTools, ToolError } from './tools.js';
+import { dispatch, type Args } from './dispatch.js';
 
 export const SERVER_NAME = 'avise';
 /**
@@ -95,80 +96,18 @@ export function createContext(
   return { backend, tools: new AviseTools(backend, policy), policy, paths };
 }
 
-type Args = Record<string, unknown>;
-
 /**
- * Refuses a call that is missing a required argument, naming the argument.
+ * The name-to-method mapping and the required-argument check both live in
+ * `dispatch.ts`, and this file imports them rather than keeping its own.
  *
- * Every tool body takes `args as never`, so nothing between the wire and the
- * ledger checks that the fields the schema advertises as required actually
- * arrived. They reach SQLite as `undefined` and node:sqlite rejects the bind
- * with "Provided value cannot be bound to SQLite parameter 1" -- which the
- * catch-all then dresses up as "This is an avise bug, not a conflict."
- *
- * It was never a bug in avise. It was a caller that forgot `intent_id`, told
- * to go read the ledger instead of being told which field to add. Agents are
- * the callers here, and an agent cannot act on a diagnosis that points at the
- * wrong component.
- *
- * Driven off TOOL_SPECS so this cannot drift from the advertised schema: a
- * tool that adds a required field gets the check for free.
+ * It used to keep its own, and that is precisely how five of the thirteen
+ * referee operations came to be advertised to clients while being unreachable:
+ * `declare_boundary`, `get_boundary`, `send_message`, `read_messages` and
+ * `request_agent` were added to the referee and to `dispatch.ts`, and the
+ * private `switch` here never heard about them. Two mappings for one surface
+ * drift in exactly one direction -- the transport answers "unknown tool" for
+ * something the catalogue promises -- so there is now one.
  */
-function requireArgs(name: string, args: Args): void {
-  const spec = TOOL_SPECS.find((t) => t.name === name);
-  if (spec === undefined) return;
-  const required = spec.inputSchema.required ?? [];
-  const missing: string[] = [];
-  for (const key of required) {
-    const value = (args as Record<string, unknown>)[key];
-    if (value === undefined || value === null) {
-      missing.push(key);
-      continue;
-    }
-    // An empty string is absent for every argument avise takes: no scope, no
-    // summary and no id means anything blank, and storing one would put a row
-    // in the ledger that no later call can match.
-    if (typeof value === 'string' && value.trim() === '') missing.push(key);
-    if (Array.isArray(value) && value.length === 0) missing.push(key);
-  }
-  if (missing.length === 0) return;
-  const plural = missing.length === 1 ? 'argument' : 'arguments';
-  throw new ToolError(
-    `${name} is missing required ${plural}: ${missing.join(', ')}`,
-    `Call ${name} again with ${missing.length === 1 ? 'that field' : 'those fields'} set. This is a malformed call, not a conflict -- it does not mean the scope is free.`,
-  );
-}
-
-async function dispatch(
-  tools: AviseTools,
-  name: string,
-  args: Args,
-): Promise<ToolResult<unknown>> {
-  requireArgs(name, args);
-  switch (name) {
-    case 'register_agent':
-      return tools.registerAgent(args as never);
-    case 'declare_intent':
-      return tools.declareIntent(args as never);
-    case 'claim_scope':
-      return tools.claimScope(args as never);
-    case 'query_scope':
-      return tools.queryScope(args as never);
-    case 'check_conflicts':
-      return tools.checkConflicts(args as never);
-    case 'announce_done':
-      return tools.announceDone(args as never);
-    case 'set_mission':
-      return tools.setMission(args as never);
-    case 'get_mission':
-      return tools.getMission();
-    default:
-      throw new ToolError(
-        `unknown tool "${name}"`,
-        `avise exposes: ${TOOL_SPECS.map((t) => t.name).join(', ')}`,
-      );
-  }
-}
 
 /**
  * Runs one tool call and shapes it as an MCP result. Both transports go
