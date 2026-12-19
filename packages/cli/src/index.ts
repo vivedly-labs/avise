@@ -6,10 +6,12 @@ export {
   missionShow,
   normalizeScopeArg,
   status,
+  who,
   type ArbitrateOptions,
   type CommandOutput,
   type DoctorOptions,
   type GuardOptions,
+  type WhoOptions,
 } from './commands.js';
 export { init, renderInit, serverEntry, type InitOptions, type InitResult } from './init.js';
 export { parseRelayUrl, relayContext, runMcpRelay, type McpRelayOptions } from './mcp.js';
