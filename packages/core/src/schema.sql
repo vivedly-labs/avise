@@ -168,4 +168,97 @@ CREATE TABLE IF NOT EXISTS server_secrets (
   rotated_at    INTEGER
 );
 
-PRAGMA user_version = 2;
+
+
+-- ---------------------------------------------------------------------------
+-- Migration 3 — the supervised agent network.
+--
+-- Three tables, all additive and all IF NOT EXISTS, so this file still applies
+-- cleanly to an empty database and to a v2 ledger that predates them.
+--
+-- They exist because a fleet of agents that cannot address each other is not a
+-- team: every result has to travel through the human, who becomes a message
+-- bus made of copy and paste. These tables are that bus, with the two
+-- properties an unsupervised one would not have -- every message is a row
+-- somebody can read afterwards, and every agent's reach is bounded in advance.
+-- ---------------------------------------------------------------------------
+
+-- One message from one agent to another, or to the whole fleet.
+--
+-- `to_agent_id` NULL means a broadcast. `delivered_at` is set by whoever is
+-- actually running the recipient: the ledger records that a message exists,
+-- but only a supervisor with the process can put it in front of an agent, and
+-- the gap between "sent" and "delivered" is exactly the window a human can
+-- still intervene in.
+CREATE TABLE IF NOT EXISTS messages (
+  id            TEXT PRIMARY KEY,
+  thread_id     TEXT NOT NULL,
+  from_agent_id TEXT NOT NULL REFERENCES agents(id),
+  to_agent_id   TEXT REFERENCES agents(id),
+  kind          TEXT NOT NULL CHECK (
+                  kind IN ('ask', 'tell', 'answer', 'handoff', 'broadcast')
+                ),
+  subject       TEXT NOT NULL,
+  body          TEXT NOT NULL,
+  sent_at       INTEGER NOT NULL,
+  delivered_at  INTEGER,
+  read_at       INTEGER,
+  -- Set when a human or a policy stopped this message reaching its recipient.
+  blocked_at    INTEGER,
+  blocked_why   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_to      ON messages(to_agent_id, delivered_at);
+CREATE INDEX IF NOT EXISTS idx_messages_from    ON messages(from_agent_id);
+CREATE INDEX IF NOT EXISTS idx_messages_thread  ON messages(thread_id);
+CREATE INDEX IF NOT EXISTS idx_messages_sent    ON messages(sent_at);
+
+-- What one agent is allowed to do, decided once when it joins and never
+-- widened by the agent itself.
+--
+-- This is the answer to an agent that reads its own role description, agrees
+-- it is a reviewer, and then opens a pull request anyway. A role prompt is
+-- advice; a boundary is a row the referee checks before it grants anything.
+-- `allow` and `deny` are JSON arrays of scope patterns ("file:src/**",
+-- "route:*"); `actions` is a JSON array of named capabilities the agent may
+-- use ("write", "git-push", "spawn-agents", "message").
+CREATE TABLE IF NOT EXISTS agent_boundaries (
+  agent_id    TEXT PRIMARY KEY REFERENCES agents(id),
+  role        TEXT,
+  summary     TEXT NOT NULL,
+  allow       TEXT NOT NULL DEFAULT '[]',
+  deny        TEXT NOT NULL DEFAULT '[]',
+  actions     TEXT NOT NULL DEFAULT '[]',
+  -- 'seeded' means avise derived it from the role catalog; 'agreed' means the
+  -- agent read its own prompt and confirmed or narrowed it. Only the agent
+  -- can narrow; neither can widen without the human.
+  source      TEXT NOT NULL CHECK (source IN ('seeded', 'agreed', 'human')),
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+-- An agent asking avise to put another agent on the team.
+--
+-- A request, not an action: the agent cannot spawn a process, it can only say
+-- what it needs and why. Whoever owns the fleet reads these and launches.
+-- That keeps "the orchestrator decided it needs a planner" auditable, and it
+-- keeps the decision reversible, which spawning directly would not.
+CREATE TABLE IF NOT EXISTS agent_requests (
+  id             TEXT PRIMARY KEY,
+  requested_by   TEXT NOT NULL REFERENCES agents(id),
+  role           TEXT NOT NULL,
+  reason         TEXT NOT NULL,
+  prompt         TEXT NOT NULL,
+  status         TEXT NOT NULL CHECK (
+                   status IN ('pending', 'launched', 'declined', 'failed')
+                 ),
+  -- The agent that was launched to satisfy this, once one has registered.
+  fulfilled_by   TEXT,
+  detail         TEXT,
+  requested_at   INTEGER NOT NULL,
+  decided_at     INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_requests_status ON agent_requests(status);
+
+PRAGMA user_version = 3;

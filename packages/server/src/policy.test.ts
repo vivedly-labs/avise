@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { TOOL_SPECS } from './descriptions.js';
+import { toolNames } from './dispatch.js';
 import { DEFAULT_POLICY, loadPolicy, parsePolicyToml } from './policy.js';
 import { resolvePaths } from './paths.js';
 
@@ -112,20 +113,29 @@ test('ledger path resolution follows flag, then env, then git root', () => {
   }
 });
 
-test('exactly the eight documented tools are exposed, each with a usable description', () => {
-  assert.deepEqual(
-    TOOL_SPECS.map((t) => t.name),
-    [
-      'register_agent',
-      'declare_intent',
-      'claim_scope',
-      'query_scope',
-      'check_conflicts',
-      'announce_done',
-      'set_mission',
-      'get_mission',
-    ],
-  );
+test('the thirteen referee operations are reachable by name and advertised to clients', () => {
+  // Two lists used to be asserted separately: the operations `dispatch` can
+  // reach by name, and the tools `tools/list` advertises. Asserting them
+  // against each other instead is what catches the failure that actually
+  // happens -- an operation added to one and not the other, which is reachable
+  // but undiscoverable, or advertised but not callable.
+  const operations = [
+    'register_agent',
+    'declare_intent',
+    'claim_scope',
+    'query_scope',
+    'check_conflicts',
+    'announce_done',
+    'set_mission',
+    'get_mission',
+    'declare_boundary',
+    'get_boundary',
+    'send_message',
+    'read_messages',
+    'request_agent',
+  ];
+  assert.deepEqual(toolNames(), operations);
+  assert.deepEqual([...TOOL_SPECS.map((t) => t.name)].sort(), [...operations].sort());
 
   for (const spec of TOOL_SPECS) {
     assert.ok(spec.description.length > 120, `${spec.name} needs a description an agent can act on`);
@@ -133,10 +143,11 @@ test('exactly the eight documented tools are exposed, each with a usable descrip
     assert.equal(spec.inputSchema.additionalProperties, false);
   }
 
-  // The read-only tools are the two that must never write.
+  // The tools that must never write. read_messages is deliberately absent:
+  // reading your mail marks it delivered, so it writes.
   assert.deepEqual(
     TOOL_SPECS.filter((t) => t.readOnly).map((t) => t.name),
-    ['query_scope', 'check_conflicts', 'get_mission'],
+    ['query_scope', 'check_conflicts', 'get_mission', 'get_boundary'],
   );
 });
 
