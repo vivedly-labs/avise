@@ -43,6 +43,19 @@ export { Screen, canRunLive, decodeKeys, type Key, type ScreenOptions } from './
 
 export { bar, breathe, ellipsis, phase, spinner, sweep, type SpinnerStyle } from './anim.js';
 
+export { Canvas, type DrawOptions } from './canvas.js';
+
+export {
+  activityFor,
+  bodyFor,
+  bubbleFor,
+  roamAt,
+  type Activity,
+  type Bounds,
+  type Facing,
+  type Placement,
+} from './roam.js';
+
 export {
   deriveMood,
   driftAt,
@@ -51,6 +64,7 @@ export {
   moodColor,
   moodLabel,
   moodPeriod,
+  MOOD_URGENCY,
   speciesFor,
   speech,
   type Mood,

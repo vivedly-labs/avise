@@ -294,7 +294,7 @@ function fit(top: readonly string[], bottom: readonly string[], height: number):
 }
 
 /** A pet with its derived mood, ready to draw. */
-interface Resolved {
+export interface Resolved {
   readonly agentId: string;
   readonly name: string;
   readonly mood: Mood;
@@ -1105,7 +1105,7 @@ function readLogs(
   };
 }
 
-function readSnapshot(ledger: Ledger, visibleAgentIds?: ReadonlySet<string>): WatchSnapshot {
+export function readSnapshot(ledger: Ledger, visibleAgentIds?: ReadonlySet<string>): WatchSnapshot {
   // Expire first: a view that shows a lapsed lease as held is lying, and the
   // expiry sweep is what the tools do on every call anyway.
   ledger.expireStaleLeases();

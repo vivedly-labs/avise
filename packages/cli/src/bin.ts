@@ -44,6 +44,7 @@ Usage:
   avise status                               agents, held scopes, open conflicts
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise dash [--port <n>] [--open]           the same in a browser, on loopback
+  avise pets [--theme <name>] [--for <s>]    the fleet as roaming creatures
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
   avise open <file.psf>                      reopen a saved project, agents and all
   avise agents                               agent CLIs on PATH, and your saved setups
@@ -65,7 +66,7 @@ Usage:
 
 Options:
   --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
-  --for <secs>  close "avise watch" after this long. For demos and CI.
+  --for <secs>  close "avise watch" or "avise pets" after this long. For demos and CI.
   --port <n>    the port "avise dash" listens on. Default 7390; 0 picks a free
                 one. It binds 127.0.0.1 and refuses any other host.
   --open        have "avise dash" open your browser too.
@@ -585,6 +586,42 @@ switch (command) {
       });
     } finally {
       watchLedger.close();
+    }
+    process.exit(0);
+    break;
+  }
+
+  case 'pets': {
+    if (positionals.length > 1) {
+      fail(
+        `pets takes no arguments, but got "${positionals.slice(1).join(' ')}"`,
+        'avise pets --theme ember',
+      );
+    }
+    const petPaths = resolvePaths({ ...dbOpt });
+    ensureDbDir(petPaths.dbPath);
+    let petLedger: Ledger;
+    try {
+      petLedger = openLedger(petPaths.dbPath);
+    } catch (err) {
+      fail(
+        `could not open the ledger at ${petPaths.dbPath}: ${(err as Error).message}`,
+        'Run `avise init` to create it, or `avise doctor` for a full check.',
+      );
+    }
+    const petSecs = values.for === undefined ? undefined : Number(values.for);
+    if (petSecs !== undefined && (!Number.isFinite(petSecs) || petSecs <= 0)) {
+      fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
+    }
+    try {
+      const { runPets } = await import('./petfield.js');
+      await runPets({
+        ledger: petLedger,
+        ...(values.theme !== undefined ? { theme: values.theme } : {}),
+        ...(petSecs !== undefined ? { durationMs: petSecs * 1000 } : {}),
+      });
+    } finally {
+      petLedger.close();
     }
     process.exit(0);
     break;
