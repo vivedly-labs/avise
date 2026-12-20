@@ -242,6 +242,8 @@ test('the mission shows non-goals, flagged', () => {
         nonGoals: ['no hosted service'],
         setBy: 'human',
         setAt: NOW - 86_400_000,
+        ageMs: 86_400_000,
+        stale: false,
       },
     }),
     'live',
@@ -254,6 +256,48 @@ test('the mission shows non-goals, flagged', () => {
   // a reader skips. It gets the warning icon for that reason.
   assert.equal(nonGoal?.icon, 'warning');
   assert.equal(section.expanded, false);
+});
+
+// The section used to be omitted when there was no mission, which is the
+// one rendering of "none set" a reader cannot distinguish from a broken view.
+test('with no mission the section is still built, and says so', () => {
+  const tree = buildTree(snap({ mission: null }), 'live');
+  const section = tree.find((n) => n.id === 'section:mission');
+  assert.ok(section, 'the mission section must exist even with no mission');
+  assert.equal(section.description, 'none set');
+  assert.equal(section.children?.[0]?.label, 'No mission is set');
+  assert.equal(section.children?.[0]?.icon, 'warning');
+});
+
+test('a stale mission reads as none set, and names the old goal', () => {
+  const tree = buildTree(
+    snap({
+      mission: {
+        goal: 'ship the payments retry path',
+        constraints: [],
+        nonGoals: ['no schema changes'],
+        setBy: 'human',
+        setAt: NOW - 8 * 86_400_000,
+        ageMs: 8 * 86_400_000,
+        stale: true,
+      },
+    }),
+    'live',
+  );
+  const section = tree.find((n) => n.id === 'section:mission');
+  assert.equal(section?.description, 'none set');
+  const node = section?.children?.[0];
+  // Shown as not in force...
+  assert.match(node?.label ?? '', /No mission in force/);
+  assert.match(node?.label ?? '', /8d/);
+  // ...but the old goal survives in the tooltip. A reader who set it has to
+  // be able to tell the view is working rather than empty.
+  assert.match(node?.tooltip ?? '', /ship the payments retry path/);
+  // And the non-goal must not be rendered as a live constraint any more.
+  assert.equal(
+    section?.children?.find((c) => c.description === 'not in scope'),
+    undefined,
+  );
 });
 
 test('the activity section is capped', () => {
@@ -289,7 +333,15 @@ test('every node id is unique, or the tree collapses on itself', () => {
         { seq: 2, at: NOW, actor: 'a1', actorName: 'agent_a', type: 'intent.done', summary: 'finished' },
         { seq: 1, at: NOW, actor: 'a1', actorName: 'agent_a', type: 'intent.done', summary: 'finished' },
       ],
-      mission: { goal: 'g', constraints: ['c1', 'c2'], nonGoals: ['n1'], setBy: 'human', setAt: NOW },
+      mission: {
+        goal: 'g',
+        constraints: ['c1', 'c2'],
+        nonGoals: ['n1'],
+        setBy: 'human',
+        setAt: NOW,
+        ageMs: 0,
+        stale: false,
+      },
       counts: { agents: 2, live: 2, claims: 3, conflicts: 2, blocks: 2, expiring: 0 },
     }),
     'live',

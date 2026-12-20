@@ -1,3 +1,4 @@
+import { missionFreshness } from '@avise/core';
 import type { Decision, Mission } from '@avise/core';
 import type { ConflictRow, EventRow, EventType, LedgerStatus } from '@avise/ledger';
 
@@ -126,6 +127,17 @@ export interface DashMission {
   readonly nonGoals: readonly string[];
   readonly setBy: string;
   readonly setAt: number;
+  /**
+   * How old the mission is, and whether that is old enough that a view
+   * should stop presenting it as the brief currently in force.
+   *
+   * Decided here, by `missionFreshness` in core, so the web dashboard and
+   * the VS Code tree cannot drift apart on what counts as stale. The VS Code
+   * extension in particular ships with no runtime dependencies and cannot
+   * call core itself, so it reads this field.
+   */
+  readonly ageMs: number;
+  readonly stale: boolean;
 }
 
 export interface DashDecision {
@@ -366,7 +378,7 @@ export function project(input: ProjectInput): DashSnapshot {
     }))
     .reverse();
 
-  const mission: DashMission | null = toMission(status.mission);
+  const mission: DashMission | null = toMission(status.mission, now);
 
   const blocks = conflicts.filter((c) => c.verdict === 'block').length;
   const health: DashHealth = blocks > 0 ? 'blocked' : conflicts.length > 0 ? 'warn' : 'clear';
@@ -399,13 +411,18 @@ export function project(input: ProjectInput): DashSnapshot {
   };
 }
 
-function toMission(m: Mission | null): DashMission | null {
+function toMission(m: Mission | null, now: number): DashMission | null {
   if (m === null) return null;
+  const f = missionFreshness(m, now);
   return {
     goal: m.goal,
     constraints: [...m.constraints],
     nonGoals: [...m.nonGoals],
     setBy: m.setBy,
     setAt: m.setAt,
+    // `f.kind` is never 'none' here: m is non-null. Narrowed rather than
+    // asserted so a change to the helper's shape fails to compile.
+    ageMs: f.kind === 'none' ? 0 : f.ageMs,
+    stale: f.kind === 'stale',
   };
 }

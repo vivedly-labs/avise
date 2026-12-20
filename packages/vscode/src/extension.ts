@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { AviseClient, spawnShape, type DashSnapshot } from './client.js';
-import { buildTree, fileHolds, statusBar, type FileHold, type ViewNode } from './view.js';
+import { buildTree, fileHolds, human, statusBar, type FileHold, type ViewNode } from './view.js';
 
 /**
  * The only file here that imports `vscode`.
@@ -529,6 +529,15 @@ function showMission(): void {
   const lines = [
     `# Mission`,
     '',
+    // A stale mission is still opened on request -- the reader asked for it
+    // by name -- but it opens saying it is not the current brief, so the
+    // document cannot be mistaken for one when it is read later.
+    ...(m.stale
+      ? [
+          `> **Not in force.** Set ${human(snapshot.now - m.setAt)} ago, which is long enough that avise no longer shows it as the current mission. It is kept on record; re-set the same text to confirm it still stands.`,
+          '',
+        ]
+      : []),
     m.goal,
     '',
     ...(m.constraints.length === 0 ? [] : ['## Constraints', '', ...m.constraints.map((c) => `- ${c}`), '']),

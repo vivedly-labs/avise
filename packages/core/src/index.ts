@@ -37,4 +37,7 @@ export {
   formatDecisions,
   formatDuration,
   formatMission,
+  missionFreshness,
+  MISSION_STALE_AFTER_MS,
+  type MissionFreshness,
 } from './format.js';

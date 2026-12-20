@@ -25,7 +25,7 @@ import { basename, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
-import { formatDuration } from '@avise/core';
+import { formatDuration, missionFreshness } from '@avise/core';
 import type { Ledger, LedgerStatus, EventRow } from '@avise/ledger';
 
 import { bar, breathe, ellipsis, spinner, sweep } from './ui/anim.js';
@@ -573,13 +573,24 @@ function header(u: Ui, snap: WatchSnapshot, state: WatchViewState): string[] {
  * moved behind 'm'.
  */
 function missionLine(u: Ui, snap: WatchSnapshot): string {
-  const m = snap.status.mission;
-  if (!m) {
+  const f = missionFreshness(snap.status.mission, snap.status.now);
+  if (f.kind === 'none') {
     return u.cut(
       `  ${u.warn('MISSION')}  ${u.muted('none set -- agents do not know what is out of scope')}`,
       u.width,
     );
   }
+  // A stale mission gets the same 'none set' tag as no mission at all,
+  // because on one row there is no space to both show a goal and say it may
+  // not be the goal -- and a reader who takes an old brief for the current
+  // one is worse off than one who knows there is none.
+  if (f.kind === 'stale') {
+    return u.cut(
+      `  ${u.warn('MISSION')}  ${u.muted(`none set -- the last one is ${formatDuration(f.ageMs)} old (m)`)}`,
+      u.width,
+    );
+  }
+  const m = f.mission;
   const tag = u.muted('MISSION');
   const extra =
     m.nonGoals.length > 0 ? u.muted(`  (${m.nonGoals.length} non-goals, m)`) : u.muted('  (m)');
@@ -588,13 +599,21 @@ function missionLine(u: Ui, snap: WatchSnapshot): string {
 }
 
 function missionBlock(u: Ui, snap: WatchSnapshot): string[] {
-  const m = snap.status.mission;
-  if (!m) {
+  const f = missionFreshness(snap.status.mission, snap.status.now);
+  if (f.kind === 'none') {
     return [
       u.heading('mission', 'none set'),
       `  ${u.muted('No mission. Agents have nothing saying what is out of scope.')}`,
     ];
   }
+  if (f.kind === 'stale') {
+    return [
+      u.heading('mission', 'none set'),
+      `  ${u.muted(`No mission in force. The last one is ${formatDuration(f.ageMs)} old:`)}`,
+      `  ${u.muted(u.cut(f.mission.goal, u.width - 4))}`,
+    ];
+  }
+  const m = f.mission;
   const out = [u.heading('mission'), `  ${u.bold(u.cut(m.goal, u.width - 4))}`];
   for (const c of m.constraints.slice(0, 2)) {
     out.push(`  ${u.muted('must:')} ${u.cut(c, u.width - 10)}`);
@@ -932,7 +951,8 @@ export function frame(
   }
 
   if (state.showMission) {
-    const m = snap.status.mission;
+    const f = missionFreshness(snap.status.mission, state.now);
+    const m = f.kind === 'fresh' ? f.mission : null;
     const body = m
       ? [
           u.bold('Goal'),
@@ -945,9 +965,21 @@ export function frame(
           u.muted(`set by ${m.setBy}, ${formatDuration(state.now - m.setAt)} ago`),
         ]
       : [
-          u.warn('No mission is set.'),
+          u.warn('No mission is set right now.'),
           '',
-          u.muted('Agents have nothing telling them what is out of scope. Set one:'),
+          // The stale branch names the old goal on purpose. Hiding it would
+          // leave a reader who DID set it unable to tell the view is working.
+          ...(f.kind === 'stale'
+            ? [
+                u.muted(
+                  `The last one was set ${formatDuration(f.ageMs)} ago, so it is no longer shown as current:`,
+                ),
+                ...wrap(f.mission.goal, u.width - 10).map((l) => `  ${u.muted(l)}`),
+                '',
+              ]
+            : []),
+          u.muted('Agents have nothing telling them what is out of scope.'),
+          u.muted('Set one, or ask the orchestrator to set it for you:'),
           '  avise mission set "<goal>" --non-goal "<out of scope>"',
         ];
     return fit(

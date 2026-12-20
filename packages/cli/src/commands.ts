@@ -1,4 +1,4 @@
-import { SCOPE_KINDS, ScopeParseError, formatDuration, parseScope } from '@avise/core';
+import { SCOPE_KINDS, ScopeParseError, formatDuration, missionFreshness, parseScope } from '@avise/core';
 import type { Ledger } from '@avise/ledger';
 import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
@@ -52,16 +52,22 @@ export function status(
 
   // The mission goes at the top: it is the thing a human most wants to
   // re-read, and the thing most often out of date.
-  if (s.mission) {
+  const freshness = missionFreshness(s.mission, now);
+  if (freshness.kind === 'fresh') {
+    const m = freshness.mission;
     lines.push(u.heading('mission'));
-    lines.push(`  ${u.bold(s.mission.goal)}`);
-    for (const c of s.mission.constraints) lines.push(`  ${u.muted('must:')} ${c}`);
-    for (const g of s.mission.nonGoals) lines.push(`  ${u.warn('NOT:')}  ${g}`);
-    lines.push(
-      `  ${u.muted(`set by ${s.mission.setBy}, ${formatDuration(now - s.mission.setAt)} ago`)}`,
-    );
+    lines.push(`  ${u.bold(m.goal)}`);
+    for (const c of m.constraints) lines.push(`  ${u.muted('must:')} ${c}`);
+    for (const g of m.nonGoals) lines.push(`  ${u.warn('NOT:')}  ${g}`);
+    lines.push(`  ${u.muted(`set by ${m.setBy}, ${formatDuration(freshness.ageMs)} ago`)}`);
   } else {
     lines.push(u.heading('mission', 'none set'));
+    if (freshness.kind === 'stale') {
+      lines.push(
+        `  ${u.muted(`The last mission was set ${formatDuration(freshness.ageMs)} ago by ${freshness.mission.setBy}, too long to still read as current:`)}`,
+      );
+      lines.push(`  ${u.muted(freshness.mission.goal)}`);
+    }
     lines.push(
       `  ${u.muted('Agents have nothing telling them why this work exists or what is out of scope.')}`,
     );
@@ -511,15 +517,25 @@ export function doctor(
       what: `ledger: ${paths.dbPath} (${s.agents.length} agents, ${s.heldScopes.length} held scopes, ${s.openConflicts.length} open conflicts)`,
     });
 
-    if (s.mission === null) {
+    const missionState = missionFreshness(s.mission, s.now);
+    if (missionState.kind === 'none') {
       found.push({
         level: 'warn',
         what: 'no mission is set, so agents are not told why this work exists',
         fix: 'avise mission set "<goal>" --constraint "<what must hold>" --non-goal "<what is out of scope>"',
       });
+    } else if (missionState.kind === 'stale') {
+      // Warned about rather than reported ok, because the failure this
+      // catches is silent: agents go on being handed a brief written for
+      // work that finished, and nothing about the output looks wrong.
+      found.push({
+        level: 'warn',
+        what: `the mission is ${formatDuration(missionState.ageMs)} old, so the views no longer show it as current: "${missionState.mission.goal}"`,
+        fix: 'Set a current one, or re-set the same text to confirm it still stands: avise mission set "<goal>" --non-goal "<what is out of scope>"',
+      });
     } else {
-      found.push({ level: 'ok', what: `mission set by ${s.mission.setBy}` });
-      if (s.mission.nonGoals.length === 0) {
+      found.push({ level: 'ok', what: `mission set by ${s.mission?.setBy ?? 'human'}` });
+      if (missionState.mission.nonGoals.length === 0) {
         found.push({
           level: 'warn',
           what: 'the mission has no non-goals',
@@ -686,16 +702,26 @@ export function doctor(
 // ------------------------------------------------------------------ mission
 
 export function missionShow(ledger: Ledger, now: number = Date.now()): CommandOutput {
-  const mission = ledger.getMission();
-  if (mission === null) {
-    return {
-      code: 0,
-      text:
-        'MISSION  none set\n\n' +
-        '  Set one so every agent is told why this work exists:\n' +
-        '    avise mission set "<goal>" --constraint "<what must hold>" --non-goal "<out of scope>"',
-    };
+  const freshness = missionFreshness(ledger.getMission(), now);
+  if (freshness.kind !== 'fresh') {
+    const lines = ['MISSION  none set', ''];
+    if (freshness.kind === 'stale') {
+      lines.push(
+        `  The last mission was set ${formatDuration(freshness.ageMs)} ago by ${freshness.mission.setBy}.`,
+      );
+      lines.push('  That is too long to go on presenting it as the current brief:');
+      lines.push(`    ${freshness.mission.goal}`);
+      lines.push('');
+      lines.push('  It is kept on record. Re-set the same text to confirm it still stands.');
+      lines.push('');
+    }
+    lines.push('  Set one so every agent is told why this work exists:');
+    lines.push(
+      '    avise mission set "<goal>" --constraint "<what must hold>" --non-goal "<out of scope>"',
+    );
+    return { code: 0, text: lines.join('\n') };
   }
+  const mission = freshness.mission;
   const lines = ['MISSION', '', `  Goal:  ${mission.goal}`];
   if (mission.constraints.length > 0) {
     lines.push('  Constraints:');

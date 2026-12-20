@@ -884,6 +884,72 @@ test('doctor warns that on_block = warn means nothing is ever blocked', () => {
 
 // ------------------------------------------------------------------ mission
 
+// The reported bug: a mission set for other work, eight days earlier, renders
+// identically to one set this morning. The reader takes it for placeholder
+// text or for the current brief, and either reading is wrong.
+test('a mission old enough to be stale reads as none set, and names itself', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+
+    missionSet(ledger, {
+      goal: 'ship the payments retry path',
+      constraints: [],
+      nonGoals: ['no schema changes'],
+    });
+
+    const setAt = ledger.getMission()?.setAt ?? 0;
+    const later = setAt + 8 * 24 * 60 * 60 * 1000 + 16 * 60 * 60 * 1000;
+
+    // Freshly set, it is the mission.
+    const fresh = missionShow(ledger, setAt + 1000).text;
+    assert.match(fresh, /Goal: {2}ship the payments retry path/);
+
+    // Eight days on, the same row must not present itself as current.
+    const stale = missionShow(ledger, later).text;
+    assert.match(stale, /MISSION {2}none set/);
+    assert.doesNotMatch(stale, /Goal: {2}ship/);
+    // It still says what the last one was, and that it is kept: a reader who
+    // set it has to be able to tell the view is working, not empty.
+    assert.match(stale, /8d 16h ago/);
+    assert.match(stale, /ship the payments retry path/);
+    assert.match(stale, /kept on record/);
+
+    // And `avise status` agrees, because one rule decides for every surface.
+    const st = status(ledger, later);
+    assert.match(st.text, /none set/);
+    assert.doesNotMatch(st.text, /NOT: {2}no schema changes/);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('re-setting the same text makes a stale mission current again', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+
+    missionSet(ledger, { goal: 'ship the retry path', constraints: [], nonGoals: [] });
+    const first = ledger.getMission()?.setAt ?? 0;
+    assert.match(missionShow(ledger, first + 9 * 86_400_000).text, /MISSION {2}none set/);
+
+    // The documented way out. It supersedes rather than overwrites, so the
+    // history keeps both and the age restarts from the confirmation.
+    missionSet(ledger, { goal: 'ship the retry path', constraints: [], nonGoals: [] });
+    const again = ledger.getMission()?.setAt ?? 0;
+    assert.match(missionShow(ledger, again + 1000).text, /Goal: {2}ship the retry path/);
+    assert.equal(ledger.missionHistory().length, 2);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
 test('avise mission set and show round-trip, and supersede keeps history', () => {
   const r = repo();
   try {

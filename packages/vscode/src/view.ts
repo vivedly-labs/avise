@@ -227,7 +227,37 @@ export function buildTree(snap: DashSnapshot | null, state: string): readonly Vi
   }
 
   // --------------------------------------------------------------- mission
-  if (snap.mission !== null) {
+  // The section is built whether or not a mission is in force. It used to be
+  // omitted entirely when `mission` was null, which is the one rendering of
+  // "no mission" that cannot be told apart from "the view is broken": the
+  // reader sees no row and learns nothing.
+  if (snap.mission === null || snap.mission.stale) {
+    const stale = snap.mission;
+    out.push({
+      id: 'section:mission',
+      kind: 'section',
+      label: 'Mission',
+      description: 'none set',
+      icon: 'target',
+      expanded: true,
+      children: [
+        {
+          id: 'mission:none',
+          kind: 'mission',
+          label:
+            stale === null
+              ? 'No mission is set'
+              : `No mission in force — the last one is ${human(snap.now - stale.setAt)} old`,
+          description: 'avise mission set "<goal>"',
+          icon: 'warning',
+          tooltip:
+            stale === null
+              ? 'Nothing tells the agents why this work exists or what is out of scope.\n\nSet one with: avise mission set "<goal>" --non-goal "<out of scope>"'
+              : `The last mission was set by ${stale.setBy}, ${human(snap.now - stale.setAt)} ago, so it is no longer shown as current:\n\n${stale.goal}\n\nIt is kept on record. Re-set the same text to confirm it still stands.`,
+        },
+      ],
+    });
+  } else {
     const m = snap.mission;
     const children: ViewNode[] = [
       { id: 'mission:goal', kind: 'mission', label: m.goal, icon: 'target', tooltip: m.goal },

@@ -83,6 +83,58 @@ export function formatConflicts(
   return conflicts.map((c) => formatConflict(c, now)).join('\n\n');
 }
 
+
+/**
+ * How old a mission may be before a human-facing surface stops presenting it
+ * as the current one.
+ *
+ * Seven days is not a guess about how long work takes. It is the point past
+ * which a reader who did not set the mission can no longer tell, from the
+ * panel alone, whether they are looking at this week's brief or a leftover.
+ * That ambiguity is the whole failure: a mission set for other work reads
+ * exactly like one set this morning, so an agent is trusted to be following
+ * a brief that nobody still means.
+ */
+export const MISSION_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * What a surface should show for the mission, decided once here.
+ *
+ * `stale` deliberately still carries the mission. A view that wants to say
+ * "the last one was <goal>, <age> ago" needs the text, and the ledger never
+ * loses it -- a superseded mission is kept on record. What `stale` denies is
+ * the right to render it as the mission in force.
+ *
+ * This is a presentation rule and nothing else. It must not reach the agent
+ * path: an agent reading a seven-day-old non-goal still forms a better plan
+ * than one reading none, so `get_mission` and `declare_intent` keep sending
+ * the mission and mark it stale instead of withholding it.
+ */
+export type MissionFreshness<M extends { readonly setAt: number } = Mission> =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'fresh'; readonly mission: M; readonly ageMs: number }
+  | { readonly kind: 'stale'; readonly mission: M; readonly ageMs: number };
+
+/**
+ * Generic in the mission so the dashboard's own `DashMission` -- the same
+ * fields minus the ledger id -- can be judged by this function rather than
+ * by a second copy of the rule living in the view layer.
+ */
+export function missionFreshness<M extends { readonly setAt: number }>(
+  mission: M | null,
+  now: number = Date.now(),
+  staleAfterMs: number = MISSION_STALE_AFTER_MS,
+): MissionFreshness<M> {
+  if (mission === null) return { kind: 'none' };
+  // Clamped at zero: a clock that moved backwards, or a mission written by a
+  // machine a few seconds ahead, must read as brand new rather than as a
+  // negative age that no comparison below handles sensibly.
+  const ageMs = Math.max(0, now - mission.setAt);
+  return ageMs >= staleAfterMs
+    ? { kind: 'stale', mission, ageMs }
+    : { kind: 'fresh', mission, ageMs };
+}
+
 export function formatMission(mission: Mission | null): string {
   if (mission === null) {
     return 'MISSION  (none set)\n\n  No mission recorded. Ask a human to run `avise mission set`, or call set_mission.';

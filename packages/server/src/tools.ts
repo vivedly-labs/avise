@@ -2,6 +2,7 @@ import {
   evaluate,
   formatConflict,
   formatDuration,
+  missionFreshness,
   parseScope,
   parseScopes,
   ScopeParseError,
@@ -284,11 +285,34 @@ function toConflictPayload(c: Conflict, now: number): ConflictPayload {
   };
 }
 
-function renderMission(mission: MissionPayload | null): string {
+/**
+ * The mission, as an agent is told it.
+ *
+ * A stale mission is still delivered here in full, which is the opposite of
+ * what the human-facing views do. The asymmetry is deliberate. A human who
+ * cannot tell an old brief from the current one acts on the wrong brief; an
+ * agent that is handed no non-goals at all forms the colliding intent that
+ * non-goals exist to prevent. Seven-day-old non-goals still beat none, so
+ * the agent gets the text and gets told it is old -- and that it should ask
+ * rather than assume.
+ */
+function renderMission(mission: MissionPayload | null, now: number = Date.now()): string {
   if (mission === null) {
     return 'MISSION  (none set)\n  No mission recorded, so nothing here tells you why this work exists.\n  Ask a human to set one with `avise mission set`.';
   }
   const lines = ['MISSION', `  Goal:  ${mission.goal}`];
+  const freshness = missionFreshness({ setAt: mission.set_at }, now);
+  if (freshness.kind === 'stale') {
+    lines.push(
+      `  STALE: set ${formatDuration(freshness.ageMs)} ago, so avise no longer shows it to the`,
+    );
+    lines.push(
+      '         humans as the current mission. Treat it as background, not as orders,',
+    );
+    lines.push(
+      '         and ask for a current one before you act on anything that depends on it.',
+    );
+  }
   if (mission.constraints.length > 0) {
     lines.push('  Constraints:');
     for (const c of mission.constraints) lines.push(`    - ${c}`);
