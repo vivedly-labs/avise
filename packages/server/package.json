@@ -1,6 +1,6 @@
 {
   "name": "@avise/server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -27,8 +27,8 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@avise/core": "0.2.0",
-    "@avise/ledger": "0.2.0",
+    "@avise/core": "0.2.1",
+    "@avise/ledger": "0.2.1",
     "@modelcontextprotocol/sdk": "^1.12.0"
   },
   "license": "Apache-2.0",

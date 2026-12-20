@@ -1,6 +1,6 @@
 {
   "name": "@avise/cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -28,11 +28,11 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@avise/core": "0.2.0",
-    "@avise/dash": "0.2.0",
-    "@avise/ledger": "0.2.0",
-    "@avise/server": "0.2.0",
-    "@avise/hooks": "0.2.0"
+    "@avise/core": "0.2.1",
+    "@avise/dash": "0.2.1",
+    "@avise/ledger": "0.2.1",
+    "@avise/server": "0.2.1",
+    "@avise/hooks": "0.2.1"
   },
   "license": "Apache-2.0",
   "repository": {
