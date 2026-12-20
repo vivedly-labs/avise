@@ -78,9 +78,8 @@ import {
   type Scene,
 } from './scene.js';
 import {
-  customRecipe,
   findOnPath,
-  splitCommand,
+  resolveAgent,
   authWarning,
   describeAuth,
   overridingAuthVars,
@@ -88,7 +87,6 @@ import {
   AUTH_MODES,
   TRUST_LEVELS,
   type Auth,
-  type Recipe,
   type Trust,
 } from './agents/recipes.js';
 import {
@@ -1369,43 +1367,10 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
     /** Reuse an existing agent name. Only a restore does this. */
     name?: string;
   }): string | null => {
-    let recipe: Recipe | null = null;
-    let bin: string | null = null;
-
-    if (req.command !== undefined && req.command !== '') {
-      // Tokenised, so `--cmd "node ./my-agent.mjs"` works. A bare script
-      // path cannot be spawned on any platform, and that is what people
-      // type first.
-      const split = splitCommand(req.command);
-      if (split.bin === '') return '--cmd needs a command to run.';
-      recipe = customRecipe(split.bin, [...split.args, ...(req.commandArgs ?? [])]);
-      bin = findOnPath(split.bin);
-      if (bin === null) {
-        return `"${split.bin}" is not on PATH, and is not a file that exists.`;
-      }
-    } else {
-      const chosen =
-        req.recipeId === undefined
-          ? available[0]
-          : available.find((a) => a.recipe.id === req.recipeId);
-      if (chosen === undefined) {
-        return req.recipeId === undefined
-          ? (hint ?? 'No agent CLI was found on PATH.')
-          : `No "${req.recipeId}" on PATH.`;
-      }
-      recipe = chosen.recipe;
-      bin = chosen.bin;
-    }
-
-    // Refused rather than ignored. avise knows which variables outrank
-    // claude's and codex's own logins; for an arbitrary --cmd it does not,
-    // and unsetting a guess could remove the only credential it has.
-    if (req.auth === 'subscription' && recipe.subscriptionLogin === null) {
-      return (
-        `--auth subscription is not supported for ${recipe.label}: avise does not ` +
-        'know which environment variables override its login. Unset them yourself.'
-      );
-    }
+    // Shared with `avise run --dry-run`, so what it prints is what runs here.
+    const resolved = resolveAgent(req, available, hint);
+    if (!resolved.ok) return resolved.error;
+    const { recipe, bin } = resolved;
 
     const role = req.roleId === undefined ? null : builtInAgentRole(req.roleId);
     const result = fleet.spawn({

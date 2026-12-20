@@ -353,6 +353,17 @@ const CLAUDE_DISALLOWED: Record<Trust, readonly string[]> = {
   all: [],
 };
 
+/** The argv Claude Code gets for a trust level. Used by its plan, and shown by a dry run. */
+function claudeTrustArgs(trust: Trust): string[] {
+  const out = ['--permission-mode', CLAUDE_PERMISSION[trust]];
+  const refused = CLAUDE_DISALLOWED[trust];
+  // One comma-joined token, not several arguments: the flag is variadic, so
+  // separate tokens would work until the day one of them follows a flag
+  // that also takes a list.
+  if (refused.length > 0) out.push('--disallowedTools', refused.join(','));
+  return out;
+}
+
 export const CLAUDE_RECIPE: Recipe = {
   id: 'claude',
   label: 'Claude Code',
@@ -371,12 +382,7 @@ export const CLAUDE_RECIPE: Recipe = {
     // the exact failure this view exists to prevent.
     if (req.resume) argv.push('--resume', req.sessionId);
     else argv.push('--session-id', req.sessionId);
-    argv.push('--permission-mode', CLAUDE_PERMISSION[req.trust]);
-    const refused = CLAUDE_DISALLOWED[req.trust];
-    // One comma-joined token, not several arguments: the flag is variadic, so
-    // separate tokens would work until the day one of them follows a flag
-    // that also takes a list.
-    if (refused.length > 0) argv.push('--disallowedTools', refused.join(','));
+    argv.push(...claudeTrustArgs(req.trust));
     const model = safeToken(req.model);
     if (model !== null) argv.push('--model', model);
     if (req.mcpConfig !== null) {
@@ -425,6 +431,22 @@ const CODEX_SANDBOX: Record<Trust, string> = {
   all: 'danger-full-access',
 };
 
+/**
+ * The argv Codex gets for a trust level. Used by its plan, and shown by a dry run.
+ *
+ * These are Codex top-level options. Codex also rejects --approve-for-me
+ * together with --sandbox, so the trust modes are deliberately mutually
+ * exclusive here:
+ *   read  -> read-only sandbox
+ *   edits -> automatic review (which owns workspace-write)
+ *   all   -> explicit dangerous bypass
+ */
+function codexTrustArgs(trust: Trust): string[] {
+  if (trust === 'read') return ['--sandbox', CODEX_SANDBOX.read];
+  if (trust === 'edits') return ['--approve-for-me'];
+  return ['--dangerously-bypass-approvals-and-sandbox'];
+}
+
 export const CODEX_RECIPE: Recipe = {
   id: 'codex',
   label: 'Codex',
@@ -440,21 +462,9 @@ export const CODEX_RECIPE: Recipe = {
   modelHints: Object.freeze([]),
   subscriptionLogin: CODEX_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
-    // These are Codex top-level options. They must precede `exec`: the
-    // `exec resume` subcommand does not accept them after the thread id.
-    // Codex also rejects --approve-for-me together with --sandbox, so the
-    // trust modes are deliberately mutually exclusive here:
-    //   read  -> read-only sandbox
-    //   edits -> automatic review (which owns workspace-write)
-    //   all   -> explicit dangerous bypass
-    const argv: string[] = [];
-    if (req.trust === 'read') {
-      argv.push('--sandbox', CODEX_SANDBOX.read);
-    } else if (req.trust === 'edits') {
-      argv.push('--approve-for-me');
-    } else {
-      argv.push('--dangerously-bypass-approvals-and-sandbox');
-    }
+    // The trust options are Codex top-level options. They must precede `exec`:
+    // the `exec resume` subcommand does not accept them after the thread id.
+    const argv: string[] = codexTrustArgs(req.trust);
     if (req.mcpConfig !== null) {
       // Codex does not consume Claude's .mcp.json format. Its CLI accepts
       // project MCP servers as TOML overrides, so pass the same bundled
@@ -679,4 +689,86 @@ export function spawnShape(
   if (!isBatch) return { command: bin, args: [...argv] };
   const comspec = env['ComSpec'] ?? env['COMSPEC'] ?? 'cmd.exe';
   return { command: comspec, args: ['/d', '/s', '/c', bin, ...argv] };
+}
+
+/**
+ * The flags a recipe maps a trust level to, as they appear in its argv.
+ *
+ * The plans above build their argv from the same helpers, so what a dry run
+ * prints is what a launch spawns. Empty for a `--cmd` agent: avise does not
+ * know how to restrict an arbitrary command, and printing nothing is the
+ * honest answer to "which flags enforce this trust level".
+ */
+export function trustFlags(recipe: Recipe, trust: Trust): readonly string[] {
+  if (recipe.id === CLAUDE_RECIPE.id) return claudeTrustArgs(trust);
+  if (recipe.id === CODEX_RECIPE.id) return codexTrustArgs(trust);
+  return [];
+}
+
+export type ResolvedAgent =
+  | { readonly ok: true; readonly recipe: Recipe; readonly bin: string }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Which recipe and binary a launch request resolves to, or why it cannot.
+ *
+ * Shared by the launcher and by `avise run --dry-run`, so the two cannot
+ * disagree about what would run: a dry run that resolved differently from
+ * the launch it describes would be worse than none.
+ */
+export function resolveAgent(
+  req: {
+    readonly recipeId?: string;
+    readonly command?: string;
+    readonly commandArgs?: readonly string[];
+    readonly auth?: Auth;
+  },
+  available: readonly Available[],
+  hint: string | null,
+  find: (name: string) => string | null = findOnPath,
+): ResolvedAgent {
+  let recipe: Recipe;
+  let bin: string;
+  if (req.command !== undefined && req.command !== '') {
+    // Tokenised, so `--cmd "node ./my-agent.mjs"` works. A bare script
+    // path cannot be spawned on any platform, and that is what people
+    // type first.
+    const split = splitCommand(req.command);
+    if (split.bin === '') return { ok: false, error: '--cmd needs a command to run.' };
+    recipe = customRecipe(split.bin, [...split.args, ...(req.commandArgs ?? [])]);
+    const found = find(split.bin);
+    if (found === null) {
+      return { ok: false, error: `"${split.bin}" is not on PATH, and is not a file that exists.` };
+    }
+    bin = found;
+  } else {
+    const chosen =
+      req.recipeId === undefined
+        ? available[0]
+        : available.find((a) => a.recipe.id === req.recipeId);
+    if (chosen === undefined) {
+      return {
+        ok: false,
+        error:
+          req.recipeId === undefined
+            ? (hint ?? 'No agent CLI was found on PATH.')
+            : `No "${req.recipeId}" on PATH.`,
+      };
+    }
+    recipe = chosen.recipe;
+    bin = chosen.bin;
+  }
+
+  // Refused rather than ignored. avise knows which variables outrank
+  // claude's and codex's own logins; for an arbitrary --cmd it does not,
+  // and unsetting a guess could remove the only credential it has.
+  if (req.auth === 'subscription' && recipe.subscriptionLogin === null) {
+    return {
+      ok: false,
+      error:
+        `--auth subscription is not supported for ${recipe.label}: avise does not ` +
+        'know which environment variables override its login. Unset them yourself.',
+    };
+  }
+  return { ok: true, recipe, bin };
 }

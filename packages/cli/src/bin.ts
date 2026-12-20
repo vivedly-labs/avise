@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import {
   arbitrate,
@@ -21,6 +21,7 @@ import { checkRelay } from './relay-doctor.js';
 import { teamCode, teamJoin, teamLeave, teamServe, teamStatus } from './teamcmd.js';
 import { loadTeam, teamPath } from './team.js';
 import { runWatch } from './watch.js';
+import { describeRun } from './run-plan.js';
 import { describeAvailable } from './agents/fleet.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
 import { BUILT_IN_SKILLS } from './agents/skills.js';
@@ -110,6 +111,10 @@ Options:
                 live view's launcher writes when you name one. It supplies the
                 agent, model, trust and credential; the prompt is still yours.
                 Anything you also pass explicitly wins over the setup.
+  --dry-run     have "avise run" print what it would launch and exit: the
+                agent, binary, argv, trust flags, credential and MCP config.
+                Nothing is launched or written, even with --save-as, and an
+                environment variable is shown by name, never by value.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
@@ -213,6 +218,7 @@ try {
       cmd: { type: 'string' },
       as: { type: 'string' },
       'save-as': { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
       trust: { type: 'string' },
       auth: { type: 'string' },
       model: { type: 'string' },
@@ -424,16 +430,17 @@ switch (command) {
   case 'run':
   case 'watch': {
     const paths = resolvePaths({ ...dbOpt });
-    ensureDbDir(paths.dbPath);
-    let watchLedger: Ledger;
-    try {
-      watchLedger = openLedger(paths.dbPath);
-    } catch (err) {
+    const dryRun = values['dry-run'] === true;
+    if (dryRun && command !== 'run') {
       fail(
-        `could not open the ledger at ${paths.dbPath}: ${(err as Error).message}`,
-        'Run `avise init` to create it, or `avise doctor` for a full check.',
+        `--dry-run shows what avise run would launch, and ${command} launches none.`,
+        'Did you mean: avise run "<prompt>" --dry-run?',
       );
     }
+    // A dry run promises to open and write nothing, so it never touches the
+    // ledger. Every other launch opens it here, before anything else is
+    // checked, exactly as before --dry-run existed.
+    const watchLedger = dryRun ? null : openWatchLedger(paths.dbPath);
     const secs = values.for === undefined ? undefined : Number(values.for);
     if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
       fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
@@ -552,6 +559,51 @@ switch (command) {
       );
     }
 
+    const launch =
+      command === 'run'
+        ? {
+            prompt,
+            trust,
+            auth,
+            ...(values.with !== undefined
+              ? { recipeId: values.with }
+              : fromSetup?.recipeId != null
+                ? { recipeId: fromSetup.recipeId }
+                : {}),
+            ...(values.cmd !== undefined
+              ? { command: values.cmd }
+              : fromSetup?.command != null
+                ? { command: fromSetup.command }
+                : {}),
+            ...(values.model !== undefined
+              ? { model: values.model }
+              : fromSetup?.model != null
+                ? { model: fromSetup.model }
+                : {}),
+            ...(values['save-as'] !== undefined ? { saveAs: values['save-as'] } : {}),
+            ...(fromSetup !== null ? { fromSetupId: fromSetup.id } : {}),
+          }
+        : undefined;
+
+    // Before the MCP config is written: a dry run promises that nothing is
+    // launched or written, and writing .avise/mcp.json to describe a launch
+    // that never happens would break it.
+    if (watchLedger === null) {
+      // Only `run` takes --dry-run, so there is always a launch to describe.
+      if (launch === undefined) fail('--dry-run applies to avise run');
+      const mcpPath = join(paths.aviseDir, 'mcp.json');
+      const { available, hint } = describeAvailable();
+      const planned = describeRun({
+        launch,
+        ...(fromSetup !== null ? { setup: fromSetup.name } : {}),
+        available,
+        hint,
+        mcpConfig: { path: mcpPath, exists: existsSync(mcpPath) },
+      });
+      if (!planned.ok) fail(planned.error);
+      emit({ text: planned.text, code: 0 });
+    }
+
     // Generate a private, absolute config for this installation. It is
     // deliberately kept under .avise rather than trusting a hand-edited
     // project .mcp.json: the latter may point at an old package, a different
@@ -569,34 +621,7 @@ switch (command) {
         ...(values['project-page'] === true ? { projectPage: true } : {}),
         ...(scenePath !== undefined ? { scenePath } : {}),
         ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
-        ...(command === 'run'
-          ? {
-              launch: {
-                prompt,
-                trust,
-                auth,
-                ...(values.with !== undefined
-                  ? { recipeId: values.with }
-                  : fromSetup?.recipeId != null
-                    ? { recipeId: fromSetup.recipeId }
-                    : {}),
-                ...(values.cmd !== undefined
-                  ? { command: values.cmd }
-                  : fromSetup?.command != null
-                    ? { command: fromSetup.command }
-                    : {}),
-                ...(values.model !== undefined
-                  ? { model: values.model }
-                  : fromSetup?.model != null
-                    ? { model: fromSetup.model }
-                    : {}),
-                ...(values['save-as'] !== undefined
-                  ? { saveAs: values['save-as'] }
-                  : {}),
-                ...(fromSetup !== null ? { fromSetupId: fromSetup.id } : {}),
-              },
-            }
-          : {}),
+        ...(launch !== undefined ? { launch } : {}),
       });
     } finally {
       watchLedger.close();
@@ -890,6 +915,18 @@ switch (command) {
 
   default:
     fail(`unknown command "${command}"`, 'Run `avise --help` for the available commands.');
+}
+
+function openWatchLedger(dbPath: string): Ledger {
+  ensureDbDir(dbPath);
+  try {
+    return openLedger(dbPath);
+  } catch (err) {
+    fail(
+      `could not open the ledger at ${dbPath}: ${(err as Error).message}`,
+      'Run `avise init` to create it, or `avise doctor` for a full check.',
+    );
+  }
 }
 
 function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {

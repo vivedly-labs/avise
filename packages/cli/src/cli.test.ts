@@ -2,7 +2,7 @@ import { openLedger, type Ledger } from '@avise/ledger';
 import { AviseTools, DEFAULT_POLICY, LocalBackend, type Policy } from '@avise/server';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1148,6 +1148,48 @@ test('--as refuses a setup it cannot find, and never launches on a typo', () => 
     assert.match(agents.stdout, /backend refactorer/);
     assert.match(agents.stdout, /opus · read · subscription/);
     assert.doesNotMatch(agents.stdout, /bogus/);
+  } finally {
+    r.dispose();
+  }
+});
+
+// ------------------------------------------------------------------ dry run
+
+/**
+ * `avise run --dry-run` is worth running the process for.
+ *
+ * Its promise is about what does *not* happen: no agent, no live view, no
+ * ledger and no setup written, even with --save-as. Only a real process in a
+ * real repository can show that nothing appeared on disk.
+ */
+test('avise run --dry-run prints the plan and writes nothing, even with --save-as', () => {
+  const r = repo();
+  try {
+    // Quoted, so a node installed under a path with a space still splits as one token.
+    const cmd = `"${process.execPath}" ./my-agent.mjs`;
+    const res = runCli(
+      ['run', 'add retry handling', '--cmd', cmd, '--trust', 'read', '--save-as', 'mine', '--dry-run'],
+      { cwd: r.dir, env: { AVISE_DB: '' } },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /nothing was launched/);
+    assert.match(res.stdout, /\(on stdin/);
+    assert.match(res.stdout, /my-agent\.mjs/);
+    assert.match(res.stdout, /"mine"/);
+    assert.doesNotMatch(res.stdout, /add retry handling/);
+    assert.equal(existsSync(join(r.dir, '.avise')), false, 'no ledger, no mcp.json, no agents.json');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('--dry-run on watch is refused, because watch launches nothing', () => {
+  const r = repo();
+  try {
+    const res = runCli(['watch', '--dry-run'], { cwd: r.dir, env: { AVISE_DB: '' } });
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /watch launches none/);
+    assert.equal(existsSync(join(r.dir, '.avise')), false);
   } finally {
     r.dispose();
   }
