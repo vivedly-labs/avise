@@ -353,6 +353,8 @@ test('status --json carries the same snapshot in milliseconds, for a program', a
     assert.equal(out.code, 0);
     const doc = JSON.parse(out.text) as {
       now: number;
+      missionStale: boolean;
+      missionAgeMs: number | null;
       mission: { goal: string } | null;
       agents: Array<{ name: string; heldScopes: number; openIntents: number }>;
       heldScopes: Array<{ scope: { normKey: string }; expiresAt: number }>;
@@ -362,11 +364,30 @@ test('status --json carries the same snapshot in milliseconds, for a program', a
       'agents',
       'heldScopes',
       'mission',
+      'missionAgeMs',
+      'missionStale',
       'now',
       'openConflicts',
     ]);
     assert.equal(doc.now, now);
     assert.equal(doc.mission?.goal, 'Ship retries.');
+    // The verdict rides alongside the record rather than replacing it, so a
+    // script reaches the same conclusion `avise status` printed. Just set,
+    // so not stale.
+    assert.equal(doc.missionStale, false);
+    assert.equal(typeof doc.missionAgeMs, 'number');
+
+    // Eight days on, the same ledger reports it stale -- and still hands the
+    // mission over, because dropping it would make a stale mission and no
+    // mission indistinguishable to the program reading this.
+    const old = JSON.parse(statusJson(ledger, now + 8 * 86_400_000).text) as {
+      missionStale: boolean;
+      missionAgeMs: number | null;
+      mission: { goal: string } | null;
+    };
+    assert.equal(old.missionStale, true);
+    assert.equal(old.mission?.goal, 'Ship retries.');
+    assert.ok((old.missionAgeMs ?? 0) >= 8 * 86_400_000);
     const agentA = doc.agents.find((x) => x.name === 'agent_a');
     assert.equal(agentA?.heldScopes, 1);
     assert.equal(agentA?.openIntents, 1);

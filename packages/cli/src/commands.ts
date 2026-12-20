@@ -186,8 +186,17 @@ function leaseCell(u: Ui, msLeft: number): string {
  */
 export function statusJson(ledger: Ledger, now: number = Date.now()): CommandOutput {
   const s = ledger.status(now);
+  const freshness = missionFreshness(s.mission, now);
   const doc = {
     now: s.now,
+    // `mission` stays whole and unfiltered: a program asking for the snapshot
+    // wants the record, and dropping it would make a stale mission and no
+    // mission indistinguishable over the wire. The verdict rides alongside
+    // instead, from the same helper every rendered surface uses, so a script
+    // cannot reach a different conclusion about the same ledger than `avise
+    // status` printed a second earlier.
+    missionStale: freshness.kind === 'stale',
+    missionAgeMs: freshness.kind === 'none' ? null : freshness.ageMs,
     mission: s.mission,
     agents: s.agents,
     heldScopes: s.heldScopes,
