@@ -25,7 +25,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import type { Ledger } from '@avise/ledger';
+import type { Ledger, WorkItem } from '@avise/ledger';
 
 import type { BuiltInAgentRole } from './catalog.js';
 import { Session, type SessionOptions, type SessionState } from './session.js';
@@ -33,6 +33,33 @@ import { availableRecipes, type Auth, type Recipe, type Trust } from './recipes.
 
 /** Handles the user types. Nine is as many as single keystrokes allow. */
 export const MAX_SESSIONS = 9;
+
+/**
+ * How long a burst of work-ledger writes is gathered before it becomes one
+ * turn. A planner posting twelve steps writes twelve rows in about a second,
+ * and twelve turns to read one board costs twelve times what one costs.
+ */
+export const NUDGE_DEBOUNCE_MS = 20_000;
+
+/**
+ * How often a coordinator is asked to look at a fleet that has gone quiet.
+ *
+ * Long on purpose. This is not how progress is reported -- progress arrives
+ * as movement, within `NUDGE_DEBOUNCE_MS`. This is the backstop for an agent
+ * that claimed a step and then died, hung, or stopped writing, which produces
+ * no event at all and is therefore invisible to everything else here.
+ */
+export const CHECK_IN_MS = 10 * 60_000;
+
+/**
+ * How many consecutive check-ins may change nothing before avise stops.
+ *
+ * The bound that keeps "check up on the fleet regularly" from becoming a
+ * machine that burns tokens describing a board nobody has touched. After
+ * this, the developer is told once and the asking stops: a fleet that has not
+ * moved in half an hour needs a human, not another turn.
+ */
+export const MAX_QUIET_NUDGES = 3;
 
 export interface FleetOptions {
   readonly cwd: string;
@@ -90,6 +117,18 @@ export class Fleet {
    */
   #reRegisterAsked = new Set<string>();
   #reRegisterGaveUp = new Set<string>();
+  /**
+   * Per session: the highest `events.seq` it has been told about, when it was
+   * last nudged, and how many of those nudges in a row changed nothing.
+   *
+   * Keyed by handle rather than by ledger agent id so the state survives a
+   * session that has not bound yet, and dies with the session rather than
+   * outliving it in a map keyed on something the ledger also holds.
+   */
+  #workWatermark = new Map<string, number>();
+  #lastNudge = new Map<string, { at: number; quiet: number }>();
+  /** Sessions already reported as stalled, so that is said once. */
+  #stalled = new Set<string>();
 
   constructor(opts: FleetOptions) {
     this.cwd = opts.cwd;
@@ -176,6 +215,13 @@ export class Fleet {
   remove(session: Session): void {
     session.dispose();
     this.#sessions = this.#sessions.filter((s) => s !== session);
+    // The per-session bookkeeping goes with it. `#nextHandle` only counts
+    // up, so nothing would inherit these entries -- they would simply
+    // accumulate for the life of a long `avise run`, which is the kind of
+    // leak that is easier to not write than to find later.
+    this.#workWatermark.delete(session.handle);
+    this.#lastNudge.delete(session.handle);
+    this.#stalled.delete(session.handle);
     this.#onChange();
   }
 
@@ -186,12 +232,18 @@ export class Fleet {
    * reconciler you can call at 2 Hz without thinking about it is one that
    * cannot drift, and drift between "what the ledger says" and "what is
    * actually running" is precisely the failure this view is here to catch.
+   *
+   * `now` is injectable for the same reason `spawnFn` is. Two of the
+   * properties that stop `#pumpWork` looping are about elapsed time -- a
+   * debounce and a ten-minute check-in -- and a test that proves them by
+   * waiting is a test nobody runs. Production never passes it.
    */
-  reconcile(ledger: Ledger): void {
+  reconcile(ledger: Ledger, now: number = Date.now()): void {
     this.#bind(ledger);
     this.#chaseRegistration(ledger);
     this.#reap(ledger);
     this.#pumpMessages(ledger);
+    this.#pumpWork(ledger, now);
   }
 
   /**
@@ -219,6 +271,26 @@ export class Fleet {
         session.bindLedgerAgent(match.id);
         taken.add(match.id);
         this.#seedBoundary(ledger, session, match.id);
+        // An agent becomes accountable for movement from the moment avise
+        // knows which row it is, and not before.
+        //
+        // Set here rather than lazily in `#pumpWork`, which is where it was
+        // first written and where it was wrong: an unset watermark that
+        // falls back to the current head re-reads the head on every poll, so
+        // a change that lands *between* two polls is swallowed by the very
+        // mechanism meant to deliver it. A plan posted a second after the
+        // orchestrator registered reached nobody, which is the original bug
+        // reproduced inside its own fix.
+        //
+        // Not from zero either: a reopened project would replay its whole
+        // history as one enormous turn.
+        if (!this.#workWatermark.has(session.handle)) {
+          try {
+            this.#workWatermark.set(session.handle, ledger.latestSeq());
+          } catch {
+            // A ledger that cannot be read now will be read on the next poll.
+          }
+        }
       }
     }
   }
@@ -414,6 +486,116 @@ export class Fleet {
   }
 
   /**
+   * Wake an idle coordinator when the work ledger has moved.
+   *
+   * This is the other half of the change that moved status out of messages
+   * and into `work_items`, and it was missing. That change was right about
+   * the loop — two agents acknowledging each other forever is not fixable
+   * with better manners — but it left the fleet with no way to *start* a
+   * turn. An agent in this design is a sequence of short-lived processes, and
+   * a process only exists when something gives it a prompt. Messages were the
+   * only thing that did, so the moment status stopped travelling as messages,
+   * the orchestrator requested a planner, finished its turn, and was never
+   * heard from again.
+   *
+   * The symptom is exactly what was reported: the orchestrator spins up an
+   * agent and goes quiet. The planner posts a plan nobody reads, the coding
+   * agents finish steps nobody acts on, and every one of those agents is
+   * behaving correctly — `get_work` really is the right place to read status,
+   * and they really were told not to message about it. Nothing was wrong
+   * except that nobody was ever asked to look.
+   *
+   * So avise asks. A step moving is a fact the ledger already holds, and this
+   * turns it into a prompt for the one agent whose job is to act on it.
+   *
+   * **Why this cannot become the loop it replaces.** Four properties, and
+   * each of them removes a different way a nudge could feed itself:
+   *
+   *  1. **The watermark advances before the prompt is sent.** One change
+   *     therefore wakes an agent exactly once, whatever happens next. There
+   *     is no "has it dealt with it yet" question to get wrong, because the
+   *     answer never changes the decision.
+   *  2. **An agent is never woken by its own writes.** `workMovementSince`
+   *     excludes them. An orchestrator that resolves a blocker appends
+   *     `work.updated`; without this it would wake itself, find nothing, and
+   *     wake itself again, out of nothing but correct behaviour.
+   *  3. **A nudge appends no event.** It is not a ledger write, so it cannot
+   *     appear in anybody's movement query, including its own. The prompt is
+   *     the only thing that happens.
+   *  4. **Silence is capped.** The periodic check below stops after
+   *     `MAX_QUIET_NUDGES` consecutive turns that moved nothing, and tells
+   *     the developer instead. A supervisor that keeps asking an agent to
+   *     look at a board that has not changed is the acknowledgement loop
+   *     again, wearing a different subject line.
+   *
+   * Real work can still cycle through here — orchestrator reads, hands a step
+   * over, coder finishes it, orchestrator reads again — and that cycle
+   * terminates because a plan has finitely many steps and no step may
+   * transition to the state it is already in.
+   */
+  #pumpWork(ledger: Ledger, now = Date.now()): void {
+    for (const session of this.#sessions) {
+      const agentId = session.ledgerAgentId;
+      if (agentId === null || session.busy || session.disposed) continue;
+      // Only an agent whose role is to act on other people's progress. A
+      // coding agent reads `get_work` when it needs its next step and does
+      // not benefit from being interrupted to look at somebody else's.
+      if (!coordinates(session)) continue;
+
+      let movement;
+      let items;
+      try {
+        // Always set by `#bind` before an agent can get here, since getting
+        // here requires being bound. The fallback is for a watermark lost to
+        // a ledger read that failed at bind time, and it deliberately skips
+        // history rather than replaying it.
+        const from = this.#workWatermark.get(session.handle) ?? ledger.latestSeq();
+        movement = ledger.workMovementSince(from, agentId);
+        items = ledger.workItems();
+      } catch {
+        continue;
+      }
+
+      const last = this.#lastNudge.get(session.handle);
+      if (movement.events.length > 0) {
+        // Debounced, not dropped. A planner posting twelve steps writes
+        // twelve rows in a second, and twelve turns to read one board is
+        // twelve times the cost of one. The watermark is only advanced when
+        // the digest is actually sent, so nothing is lost by waiting.
+        if (last !== undefined && now - last.at < NUDGE_DEBOUNCE_MS) continue;
+        this.#workWatermark.set(session.handle, movement.seq);
+        this.#lastNudge.set(session.handle, { at: now, quiet: 0 });
+        session.deliverWork(describeMovement(ledger, movement.events, items), false);
+        this.#onNotice?.(
+          `${session.name} was handed ${movement.events.length} change${movement.events.length === 1 ? '' : 's'} from the work ledger.`,
+          'ok',
+        );
+        continue;
+      }
+
+      // Nothing moved. The periodic check exists for the failure a movement
+      // feed cannot see: an agent that claimed a step and then died, hung, or
+      // quietly stopped writing. Nothing arrives to report that, so the only
+      // way to notice is to look.
+      if (!anythingInFlight(items, this.#sessions)) continue;
+      const quiet = last?.quiet ?? 0;
+      if (last !== undefined && now - last.at < CHECK_IN_MS) continue;
+      if (quiet >= MAX_QUIET_NUDGES) {
+        if (!this.#stalled.has(session.handle)) {
+          this.#stalled.add(session.handle);
+          this.#onNotice?.(
+            `The work ledger has not moved in ${Math.round((CHECK_IN_MS * MAX_QUIET_NUDGES) / 60_000)} minutes and ${session.name} has nothing left to try. Look at the fleet yourself.`,
+            'warn',
+          );
+        }
+        continue;
+      }
+      this.#lastNudge.set(session.handle, { at: now, quiet: quiet + 1 });
+      session.deliverWork(describeStall(items), true);
+    }
+  }
+
+  /**
    * Free what the dead are still holding.
    *
    * Only `failed` and `exited` qualify. `idle` deliberately does not: an agent
@@ -539,6 +721,110 @@ export class Fleet {
       }
     }
     this.#sessions = [];
+  }
+}
+
+/**
+ * Whether this session's job is to act on other agents' progress.
+ *
+ * Read off the role's declared capabilities rather than matched against the
+ * id `orchestrator`, because the capability is the actual question and a
+ * second role that routes work should not have to be remembered here. An
+ * agent that cannot hire and cannot set the mission has no use for a report
+ * on somebody else's step; it has its own step to finish.
+ */
+function coordinates(session: Session): boolean {
+  const actions = session.role?.boundary.actions ?? [];
+  return actions.includes('spawn-agents');
+}
+
+/**
+ * Whether anything is actually in flight, for the periodic check-in.
+ *
+ * A check-in against a finished plan, or against a fleet of one, is a turn
+ * spent confirming that nothing is happening -- which nobody asked for and
+ * which the view already shows. So the quiet check only runs when there is
+ * something that could be stuck: a step somebody has taken or reported
+ * blocked, or a session still mid-turn.
+ */
+function anythingInFlight(items: readonly WorkItem[], sessions: readonly Session[]): boolean {
+  if (items.some((i) => i.state === 'claimed' || i.state === 'assigned' || i.state === 'blocked')) {
+    return true;
+  }
+  return sessions.some((s) => s.busy);
+}
+
+/**
+ * The work-ledger movement, as the few lines an agent needs to act on it.
+ *
+ * Rows, not prose, and the step numbers are the point: the recipient reads
+ * the detail with `get_work`, so this has to say which steps moved and who
+ * moved them, not re-explain the plan. It is deliberately not a summary of
+ * what the change *means* -- avise does not know, and guessing would put
+ * words in an agent's mouth that the next reader would take for its own.
+ */
+function describeMovement(
+  ledger: Ledger,
+  events: readonly { actor: string; type: string; payload: unknown }[],
+  items: readonly WorkItem[],
+): string[] {
+  const lines: string[] = [];
+  const byStep = new Map(items.map((i) => [i.step, i]));
+  const seen = new Set<string>();
+  for (const event of events) {
+    const who = safeName(ledger, event.actor);
+    if (event.type === 'plan.posted') {
+      const steps = (event.payload as { steps?: number } | null)?.steps ?? items.length;
+      lines.push(`${who} posted a plan of ${steps} step${steps === 1 ? '' : 's'}.`);
+      continue;
+    }
+    const payload = event.payload as { step?: number; from?: string; to?: string } | null;
+    const step = payload?.step;
+    if (step === undefined) continue;
+    // One line per step, carrying its latest state. Three transitions of one
+    // step inside a debounce window are one fact about that step, and the
+    // reader only ever acts on where it ended up.
+    const key = `step-${step}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item = byStep.get(step);
+    const state = item?.state ?? payload?.to ?? 'changed';
+    const title = item?.title ?? '';
+    const tail =
+      state === 'blocked' && item?.blocker
+        ? ` — blocked: ${item.blocker}`
+        : state === 'done' && item?.result
+          ? ` — ${item.result}`
+          : '';
+    lines.push(`step ${step} is now "${state}"${title === '' ? '' : `: ${title}`}${tail}`);
+  }
+  return lines;
+}
+
+/** What the plan looks like right now, for a check-in that has no news. */
+function describeStall(items: readonly WorkItem[]): string[] {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item.state, (counts.get(item.state) ?? 0) + 1);
+  const tally = [...counts.entries()].map(([state, n]) => `${n} ${state}`).join(', ');
+  const lines = [tally === '' ? 'The plan is empty.' : `The plan stands at: ${tally}.`];
+  for (const item of items) {
+    if (item.state === 'claimed' || item.state === 'assigned') {
+      lines.push(
+        `step ${item.step} has been "${item.state}" since ${new Date(item.updatedAt).toISOString()}` +
+          `${item.assignee === null ? '' : ` (${item.assignee})`}: ${item.title}`,
+      );
+    } else if (item.state === 'blocked') {
+      lines.push(`step ${item.step} is blocked: ${item.blocker ?? item.title}`);
+    }
+  }
+  return lines;
+}
+
+function safeName(ledger: Ledger, agentId: string): string {
+  try {
+    return ledger.getAgent(agentId)?.name ?? agentId.slice(0, 8);
+  } catch {
+    return agentId.slice(0, 8);
   }
 }
 

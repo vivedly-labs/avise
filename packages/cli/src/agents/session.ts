@@ -744,6 +744,65 @@ export class Session {
   }
 
   /**
+   * Hand this agent the work ledger's movement, as a turn.
+   *
+   * The counterpart to `deliver`, and written against the same hard-won
+   * rule: a prompt that asks for an answer unconditionally is a
+   * non-terminating protocol, not a politeness. So this one asks for nothing.
+   * It states what moved and it ends — the recipient acts, or decides there
+   * is nothing to do and stops, and either is a complete turn.
+   *
+   * The instruction it does carry is the one the fleet cannot function
+   * without: act through the ledger. An orchestrator that reads a finished
+   * step and replies "noted, good work" has spent a turn, obliged another,
+   * and moved nothing — which is precisely the exchange `work_items` exists
+   * to make unnecessary. Handing work on is a `handoff` naming the step; it
+   * is not a conversation.
+   *
+   * `stalled` splits the two reasons a turn can arrive here, because they ask
+   * for opposite things. Movement means something happened: read it and
+   * decide what is next. A stall means nothing happened: find out why, and if
+   * the answer is "nothing is wrong, it is just slow", say so and stop rather
+   * than inventing work to prove the turn was worth taking.
+   */
+  deliverWork(lines: readonly string[], stalled: boolean): void {
+    if (lines.length === 0 || this.#disposed) return;
+    this.send(
+      [
+        stalled
+          ? '[avise] The work ledger has not moved for a while, and something is still open.'
+          : '[avise] The work ledger moved. This is avise reporting it, not an agent asking you anything.',
+        '',
+        ...lines,
+        '',
+        ...(stalled
+          ? [
+              'Find out whether that is progress or a stall. Read the plan with get_work,',
+              'look at what the agent holding the step last did, and act: unblock it, hand',
+              'it to somebody else, or hire the agent it needs. If nothing is actually',
+              'wrong, say so in one sentence to the developer and stop — a slow step is not',
+              'a problem to solve.',
+            ]
+          : [
+              'Read the plan with get_work, then do whatever this changes: hand the next',
+              'step to the agent that should take it, unblock what is blocked, or hire the',
+              'agent the plan now needs. Work out the order from the plan the planner',
+              'posted, not from the order these lines happen to be in.',
+            ]),
+        '',
+        'NO REPLY IS EXPECTED and none should be sent. Do not acknowledge this, do',
+        'not confirm you have read it, and do not report back that you have looked —',
+        'avise refuses all three, and the next agent reads your progress from the',
+        'work ledger rather than from anything you say. When you hand a step over,',
+        'send it as a "handoff" naming the step, and nothing else.',
+        '',
+        'If there is genuinely nothing to do, stop. Ending a turn having changed',
+        'nothing is a correct outcome and costs the developer nothing further.',
+      ].join('\n'),
+    );
+  }
+
+  /**
    * Reattach this session to a conversation it was having before.
    *
    * The conversation itself was never avise's to keep: it lives in the
