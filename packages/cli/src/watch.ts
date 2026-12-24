@@ -1199,6 +1199,16 @@ export interface RunWatchOptions {
   readonly cwd?: string;
   /** Handed to launched agents so they get avise's own MCP tools. */
   readonly mcpConfig?: string | null;
+  /** The ledger avise is watching, for recipes described on a command line. */
+  readonly ledgerDb?: string | null;
+  /**
+   * What the launch-time probe found wrong with the avise wiring.
+   *
+   * Carried rather than re-probed here: the probe starts a process, and the
+   * poll loop runs at 2 Hz. It is quoted when an agent fails to register, so
+   * the notice can name the cause instead of only the symptom.
+   */
+  readonly wiringError?: string | null;
   /** Human-readable project identity for the header and terminal title. */
   readonly projectName?: string;
   /** Open directly into the project brief flow. */
@@ -1297,6 +1307,8 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   const fleet = new Fleet({
     cwd,
     mcpConfig: opts.mcpConfig ?? null,
+    ledgerDb: opts.ledgerDb ?? null,
+    wiringError: opts.wiringError ?? null,
     installed: available.length,
     onChange: () => {
       dirty = true;

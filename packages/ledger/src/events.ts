@@ -25,6 +25,12 @@ export const EVENT_TYPES = [
   'process.started',
   'process.exited',
   'process.reaped',
+  // Launched, ran a whole turn, and never checked in with the referee. The
+  // one state that used to leave no trace at all: the process event said it
+  // started, the agents table said nothing, and the gap between them was
+  // visible only to somebody comparing the two by hand. Eleven of these sat
+  // in this repository's own ledger before the event existed.
+  'process.unregistered',
   // The supervised network. Every message between two agents is a row in
   // `messages` *and* an event here, because the two answer different
   // questions: the table answers "what is in this agent's inbox", and the log

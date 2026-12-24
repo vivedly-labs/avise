@@ -78,6 +78,8 @@ export interface SessionOptions {
   readonly model: string | null;
   readonly cwd: string;
   readonly mcpConfig: string | null;
+  /** The ledger avise is watching, for recipes described on the command line. */
+  readonly ledgerDb?: string | null;
   /** Called whenever anything visible changed. */
   readonly onChange: () => void;
   /** Called once per turn end, so the fleet can reconcile the ledger. */
@@ -140,6 +142,7 @@ export class Session {
   #state: SessionState = 'idle';
   #bin: string;
   #mcpConfig: string | null;
+  #ledgerDb: string | null;
   #child: ChildProcess | null = null;
   #queue: string[] = [];
   #turnStarted = 0;
@@ -167,6 +170,7 @@ export class Session {
     this.transcript = new Transcript(opts.transcriptSize ?? 6000);
     this.#bin = opts.bin;
     this.#mcpConfig = opts.mcpConfig;
+    this.#ledgerDb = opts.ledgerDb ?? null;
     this.#onChange = opts.onChange;
     this.#onTurnEnd = opts.onTurnEnd;
     this.#spawn = opts.spawnFn ?? spawn;
@@ -204,6 +208,25 @@ export class Session {
 
   get pid(): number | null {
     return this.#child?.pid ?? null;
+  }
+
+  /**
+   * Whether a turn has run to completion in this session.
+   *
+   * Distinct from `stats.turns`, and the difference is load-bearing for
+   * anything supervising a session rather than reporting on it.
+   * `stats.turns` counts turn-end events, which only a recipe with
+   * `reportsTurns` ever emits — so for a `--cmd` agent it is permanently
+   * zero however many times the command has run. A watchdog gated on that
+   * number silently never fires for exactly the agents avise understands
+   * least, which is the wrong way round.
+   *
+   * This is the honest question: has this session had a process start,
+   * finish, and hand control back? It is also what decides whether a
+   * follow-up turn may pass `--resume`, so the two cannot drift.
+   */
+  get ranATurn(): boolean {
+    return this.#everRan;
   }
 
   get busy(): boolean {
@@ -290,6 +313,7 @@ export class Session {
       cwd: this.cwd,
       agentName: this.name,
       mcpConfig: this.#mcpConfig,
+      ledgerDb: this.#ledgerDb,
     });
 
     const shape = spawnShape(plan.bin, plan.argv);
@@ -612,6 +636,45 @@ export class Session {
 
     lines.push('', '--- your task ---', '');
     return lines.join('\n');
+  }
+
+  /**
+   * Ask, once, for the registration that never arrived.
+   *
+   * Short on purpose. The first turn already carried the full protocol — the
+   * name, the three initialisation calls, a pointer at AVISE.md — and an
+   * agent that did not register after reading all that will not be persuaded
+   * by reading it again; what it needs is the one call, named, with no other
+   * work attached. So this says what to call, with what, and that nothing
+   * else is being asked for.
+   *
+   * It also tells the agent what to do when the tool genuinely is not there,
+   * which is the case that produced this whole class of silent failure. An
+   * agent with no `register_agent` to call cannot register however many times
+   * it is asked, and the useful thing it can do instead is say so in plain
+   * language — that sentence is what reaches the developer through the pane.
+   *
+   * The caller guarantees this is sent at most once per session.
+   */
+  askToRegister(): void {
+    this.send(
+      [
+        '[avise] You finished a turn without registering, so avise has no row for',
+        'you: you hold no claims, your boundary is not being enforced, and the',
+        'scopes you are working on are free for another agent to take.',
+        '',
+        'Call register_agent now, with exactly this name, and do nothing else this',
+        'turn:',
+        '',
+        `    name: ${this.name}`,
+        '',
+        'If there is no register_agent tool available to you, do not try to work',
+        'around it and do not retry: say so in one plain sentence, naming what you',
+        'can see, and stop. That sentence is how the developer finds out their',
+        'avise wiring is broken, and it is more useful than anything else you',
+        'could do this turn.',
+      ].join('\n'),
+    );
   }
 
   /**

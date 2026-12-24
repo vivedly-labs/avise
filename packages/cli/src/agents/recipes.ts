@@ -152,6 +152,18 @@ export interface TurnRequest {
   readonly agentName: string;
   /** The MCP config file to hand the agent, if avise wrote one. */
   readonly mcpConfig: string | null;
+  /**
+   * The ledger avise is watching, for recipes that cannot read `mcpConfig`.
+   *
+   * Codex does not consume Claude's `.mcp.json`, so its server has to be
+   * described on the command line — and it was described with the literal
+   * `.avise/ledger.db`, whatever `--db` said. A run pointed at a shared
+   * ledger therefore launched agents that registered into a private one and
+   * coordinated with nobody, while every individual process reported success.
+   * Optional so that a caller with nothing to say falls back to the same
+   * default as before.
+   */
+  readonly ledgerDb?: string | null;
 }
 
 export interface Recipe {
@@ -468,9 +480,10 @@ export const CODEX_RECIPE: Recipe = {
     if (req.mcpConfig !== null) {
       // Codex does not consume Claude's .mcp.json format. Its CLI accepts
       // project MCP servers as TOML overrides, so pass the same bundled
-      // bridge directly and keep the ledger path relative to the repo.
+      // bridge directly, pointed at the ledger this run is actually using.
       const launcher = process.argv[1] ?? 'avise';
-      const serverArgs = [launcher, 'mcp', '--db', '.avise/ledger.db'];
+      const db = req.ledgerDb?.trim();
+      const serverArgs = [launcher, 'mcp', '--db', db ? db : '.avise/ledger.db'];
       argv.push(
         '-c',
         `mcp_servers.avise.command=${JSON.stringify(process.execPath)}`,
