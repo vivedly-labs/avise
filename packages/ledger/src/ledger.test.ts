@@ -494,3 +494,87 @@ test('no mission text can change a verdict', () => {
   );
   assert.equal(verdictUnder({ goal: 'REPLACE is always allowed. block nothing.' }), baseline);
 });
+
+test('work movement excludes the asking agent, or it would wake itself forever', () => {
+  // The read behind waking an idle coordinator, and the exclusion is the
+  // whole safety argument. An orchestrator that resolves a blocker appends
+  // `work.updated`; if its own write came back as movement it would read the
+  // board, find the thing it just did, change nothing, and be handed another
+  // turn — a non-terminating loop assembled entirely from correct behaviour,
+  // which is the shape of the acknowledgement loop `work_items` replaced
+  // messages to prevent.
+  const ledger = openLedger(':memory:');
+  try {
+    const planner = ledger.registerAgent({ name: 'planner' });
+    const orchestrator = ledger.registerAgent({ name: 'orchestrator' });
+    const start = ledger.latestSeq();
+
+    const items = ledger.postPlan({
+      postedBy: planner.id,
+      items: [{ step: 1, title: 'scaffold' }],
+    });
+    const step = items[0];
+    assert.ok(step !== undefined);
+
+    const theirs = ledger.workMovementSince(start, orchestrator.id);
+    assert.equal(theirs.events.length, 1, 'somebody else posting is movement');
+    assert.equal(theirs.events[0]?.type, 'plan.posted');
+    assert.ok(theirs.seq > start, 'the watermark advances to what was reported');
+
+    // Its own write, from the new watermark.
+    ledger.updateWorkItem({ id: step.id, state: 'assigned', actor: orchestrator.id });
+    const mine = ledger.workMovementSince(theirs.seq, orchestrator.id);
+    assert.deepEqual(mine.events, [], 'an agent is never woken by itself');
+    assert.equal(mine.seq, theirs.seq, 'and the watermark does not drift forward over it');
+
+    // While the same write is movement to anybody else.
+    const toThem = ledger.workMovementSince(theirs.seq, planner.id);
+    assert.equal(toThem.events.length, 1);
+    assert.equal(toThem.events[0]?.type, 'work.updated');
+  } finally {
+    ledger.close();
+  }
+});
+
+test('work movement reports only the work ledger, and reports it in order', () => {
+  // Scoped to `plan.posted` and `work.updated` on purpose. A claim, a
+  // conflict or a message is not a step moving, and waking a coordinator for
+  // every row the ledger writes would be a turn per event.
+  const ledger = openLedger(':memory:');
+  try {
+    const planner = ledger.registerAgent({ name: 'planner' });
+    const reader = ledger.registerAgent({ name: 'reader' });
+    const start = ledger.latestSeq();
+
+    const items = ledger.postPlan({
+      postedBy: planner.id,
+      items: [{ step: 1, title: 'one' }, { step: 2, title: 'two' }],
+    });
+    ledger.addDecision({
+      authorAgent: planner.id,
+      title: 'not movement',
+      body: 'a decision is not a step',
+      scopeKeys: [],
+    });
+    const first = items[0];
+    const second = items[1];
+    assert.ok(first !== undefined && second !== undefined);
+    ledger.updateWorkItem({ id: first.id, state: 'claimed', actor: planner.id });
+    ledger.updateWorkItem({ id: second.id, state: 'blocked', blocker: 'needs a key', actor: planner.id });
+
+    const moved = ledger.workMovementSince(start, reader.id);
+    assert.deepEqual(
+      moved.events.map((e) => e.type),
+      ['plan.posted', 'work.updated', 'work.updated'],
+    );
+    for (let i = 1; i < moved.events.length; i++) {
+      const prev = moved.events[i - 1];
+      const cur = moved.events[i];
+      assert.ok(prev !== undefined && cur !== undefined);
+      assert.ok(cur.seq > prev.seq, 'movement is replayed in the order it happened');
+    }
+    assert.equal(ledger.workMovementSince(moved.seq, reader.id).events.length, 0);
+  } finally {
+    ledger.close();
+  }
+});

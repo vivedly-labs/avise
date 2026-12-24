@@ -437,15 +437,13 @@ export class Ledger {
       type: string;
       payload: string;
     }>;
-    return rows.map((r) => {
-      let payload: unknown = null;
-      try {
-        payload = JSON.parse(r.payload);
-      } catch {
-        payload = r.payload;
-      }
-      return { seq: r.seq, at: r.at, actor: r.actor, type: r.type, payload };
-    });
+    return rows.map((r) => ({
+      seq: r.seq,
+      at: r.at,
+      actor: r.actor,
+      type: r.type,
+      payload: parsePayload(r.payload),
+    }));
   }
 
   // ---------------------------------------------------------------- agents
@@ -1730,8 +1728,81 @@ export class Ledger {
     return (row.last_work ?? 0) > row.last_message;
   }
 
+  /**
+   * Work-ledger movement somebody else has made since a point in the log.
+   *
+   * The read behind waking an idle agent, and every part of its signature is
+   * there to make that safe rather than convenient.
+   *
+   * **`sinceSeq`, not a timestamp.** The caller advances a watermark past
+   * whatever it has already acted on, so one change can wake an agent exactly
+   * once. A time window cannot promise that: two polls over an overlapping
+   * window see the same row twice, and an agent woken twice for one event is
+   * the beginning of a loop rather than a coordination feature.
+   *
+   * **`exceptAgentId`.** An agent's own writes must never wake it. Without
+   * this, an orchestrator that resolves a blocker appends `work.updated`, is
+   * woken by it, resolves nothing, and is woken again — a non-terminating
+   * cycle built entirely out of correct behaviour, which is the same shape as
+   * the acknowledgement loop that `work_items` replaced messages to prevent.
+   *
+   * Returns the highest seq it saw, so the caller can advance its watermark
+   * to exactly what it was told about and no further.
+   */
+  workMovementSince(
+    sinceSeq: number,
+    exceptAgentId: string,
+  ): { seq: number; events: EventRow[] } {
+    const rows = this.db
+      .prepare(
+        `SELECT seq, at, actor, type, payload FROM events
+          WHERE seq > ?
+            AND actor <> ?
+            AND type IN ('plan.posted', 'work.updated')
+          ORDER BY seq ASC`,
+      )
+      .all(sinceSeq, exceptAgentId) as unknown as Array<{
+      seq: number;
+      at: number;
+      actor: string;
+      type: string;
+      payload: string;
+    }>;
+    const events: EventRow[] = rows.map((r) => ({
+      seq: r.seq,
+      at: r.at,
+      actor: r.actor,
+      type: r.type,
+      payload: parsePayload(r.payload),
+    }));
+    return { seq: events.at(-1)?.seq ?? sinceSeq, events };
+  }
+
+  /** The highest seq in the log, or 0. A starting watermark. */
+  latestSeq(): number {
+    const row = this.db.prepare('SELECT MAX(seq) AS seq FROM events').get() as unknown as {
+      seq: number | null;
+    };
+    return row.seq ?? 0;
+  }
+
   close(): void {
     this.db.close();
+  }
+}
+
+/**
+ * An event payload as stored, or the raw string when it is not JSON.
+ *
+ * Never throws. A log row that cannot be parsed is still a row that
+ * happened, and dropping it -- or taking a reader down over it -- would lose
+ * the one record that says so.
+ */
+function parsePayload(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
   }
 }
 

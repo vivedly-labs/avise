@@ -27,7 +27,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Fleet } from './fleet.js';
+import { builtInAgentRole } from './catalog.js';
+import { CHECK_IN_MS, Fleet, MAX_QUIET_NUDGES, NUDGE_DEBOUNCE_MS } from './fleet.js';
 import { customRecipe } from './recipes.js';
 import { Session } from './session.js';
 
@@ -789,6 +790,331 @@ test('an agent whose turn failed is not blamed for the environment', async () =>
     assert.equal(asks, 0, 'a failed turn is not a refusal to register');
     assert.equal(notices.filter((n) => /running unrefereed/.test(n)).length, 0);
     sess.dispose();
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+// ------------------------------------------------------- waking a coordinator
+//
+// The bug: moving status out of messages and into `work_items` left nothing
+// able to start a turn. An agent here is a sequence of short-lived processes,
+// and a process exists only when something hands it a prompt; messages were
+// the only thing that did. So the orchestrator asked for a planner, finished
+// its turn, and went silent for good — while the planner posted a plan nobody
+// read and the coders finished steps nobody acted on, every one of them
+// behaving exactly as instructed.
+//
+// Two things are tested, and the second is the one that matters most. The
+// nudge has to happen, and it has to be impossible for the nudge to become
+// the loop that `work_items` replaced messages to prevent.
+
+/** A session bound to a ledger row, hired into a role. */
+function hired(
+  fleet: Fleet,
+  ledger: Ledger,
+  script: string,
+  roleId: 'orchestrator' | 'coding',
+): Session {
+  const role = builtInAgentRole(roleId);
+  assert.ok(role !== null);
+  const r = fleet.spawn({
+    recipe: customRecipe(process.execPath, [script]),
+    role,
+    bin: process.execPath,
+    trust: role.defaultTrust,
+    model: null,
+    prompt: '',
+  });
+  assert.ok(r.ok);
+  ledger.registerAgent({ name: r.session.name });
+  return r.session;
+}
+
+/** A planner's agent row, so its writes are somebody else's. */
+function planner(ledger: Ledger): string {
+  return ledger.registerAgent({ name: 'planner-1' }).id;
+}
+
+test('a posted plan wakes the orchestrator, which had nothing else to wake it', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+    assert.notEqual(orchestrator.ledgerAgentId, null);
+
+    // Nothing has moved: no turn.
+    await waitFor(() => !orchestrator.busy);
+    const before = orchestrator.transcript.all().length;
+    fleet.reconcile(ledger);
+    assert.equal(orchestrator.transcript.all().length, before, 'a quiet ledger wakes nobody');
+
+    // The planner posts. This is the moment that used to reach nobody.
+    const by = planner(ledger);
+    ledger.postPlan({
+      postedBy: by,
+      items: [
+        { step: 1, title: 'scaffold the project', role: 'coding' },
+        { step: 2, title: 'add the API', role: 'coding', dependsOn: [1] },
+      ],
+    });
+
+    fleet.reconcile(ledger);
+    const text = orchestrator.transcript
+      .all()
+      .map((l) => l.text)
+      .join('\n');
+    assert.match(text, /work ledger moved/);
+    assert.match(text, /posted a plan of 2 steps/);
+    // And told to read the plan rather than to answer anybody.
+    assert.match(text, /get_work/);
+    assert.match(text, /NO REPLY IS EXPECTED/);
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('a finished step reaches the orchestrator with its result', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+
+    const by = planner(ledger);
+    const items = ledger.postPlan({ postedBy: by, items: [{ step: 1, title: 'scaffold' }] });
+    fleet.reconcile(ledger);
+    await waitFor(() => !orchestrator.busy);
+
+    // A coder finishes it. Under the old design this was a ledger write that
+    // reached nobody, which is the "it just goes quiet" report.
+    const coder = ledger.registerAgent({ name: 'coder-1' });
+    const step = items[0];
+    assert.ok(step !== undefined);
+    ledger.updateWorkItem({
+      id: step.id,
+      state: 'done',
+      result: 'scaffolded with vite and typescript',
+      actor: coder.id,
+    });
+
+    // Past the debounce window, which is what production's poll also waits
+    // out before turning a burst of rows into one turn.
+    fleet.reconcile(ledger, Date.now() + NUDGE_DEBOUNCE_MS + 1);
+    const text = orchestrator.transcript
+      .all()
+      .map((l) => l.text)
+      .join('\n');
+    assert.match(text, /step 1 is now "done"/);
+    assert.match(text, /scaffolded with vite and typescript/);
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('an agent is never woken by its own writes, or it would wake itself forever', async () => {
+  // Property 2 of the loop argument, and the one that is a live cycle rather
+  // than a theoretical one: an orchestrator resolving a blocker appends
+  // `work.updated`. Woken by it, it would read the board, find the thing it
+  // just did, change nothing, and be woken again — a non-terminating loop
+  // built entirely out of correct behaviour.
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+    const agentId = orchestrator.ledgerAgentId;
+    assert.ok(agentId !== null);
+
+    const items = ledger.postPlan({
+      postedBy: planner(ledger),
+      items: [{ step: 1, title: 'scaffold' }],
+    });
+    fleet.reconcile(ledger);
+    await waitFor(() => !orchestrator.busy);
+    const movementTurns = (): number =>
+      orchestrator.transcript
+        .all()
+        .filter((l) => l.kind === 'echo' && /work ledger moved/.test(l.text)).length;
+    assert.equal(movementTurns(), 1, 'the planner posting is somebody else and does wake it');
+
+    // The orchestrator itself moves the step.
+    const step = items[0];
+    assert.ok(step !== undefined);
+    const coder = ledger.registerAgent({ name: 'coder-1' });
+    ledger.updateWorkItem({ id: step.id, state: 'assigned', assignee: coder.id, actor: agentId });
+
+    for (let i = 0; i < 50; i++) {
+      fleet.reconcile(ledger, Date.now() + (i + 1) * 60_000);
+      await waitFor(() => !orchestrator.busy);
+    }
+    assert.equal(
+      movementTurns(),
+      1,
+      'fifty polls over fifty minutes must not produce a single self-inflicted turn',
+    );
+    // The bounded check-in is allowed to fire here and does: a step sitting in
+    // `assigned` is exactly what it is for. What must never happen is a
+    // *movement* turn, because the only movement is the agent's own.
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('one change is one turn, however many times the poll loop calls in', async () => {
+  // Property 1: the watermark advances before the prompt is sent, so the
+  // answer never depends on whether the agent has dealt with it yet.
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+
+    ledger.postPlan({ postedBy: planner(ledger), items: [{ step: 1, title: 'scaffold' }] });
+
+    let moved = 0;
+    for (let i = 0; i < 40; i++) {
+      // Well past the debounce every time, so debouncing is not what is doing
+      // the work here -- the watermark is.
+      fleet.reconcile(ledger, Date.now() + (i + 1) * 60_000);
+      await waitFor(() => !orchestrator.busy);
+      // `echo` lines only: those are the prompts avise sent. The ECHO script
+      // prints its own stdin back, so counting every line would count each
+      // nudge twice -- once as the prompt and once as the agent repeating it.
+      moved = orchestrator.transcript
+        .all()
+        .filter((l) => l.kind === 'echo' && /work ledger moved/.test(l.text)).length;
+      if (moved > 1) break;
+    }
+    assert.equal(moved, 1, 'one posted plan is one turn, not forty');
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('a coding agent is not interrupted to read somebody else’s progress', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const coder = hired(fleet, ledger, s.script('coder.mjs', ECHO), 'coding');
+    await waitFor(() => !coder.busy);
+    fleet.reconcile(ledger);
+    assert.notEqual(coder.ledgerAgentId, null);
+
+    ledger.postPlan({ postedBy: planner(ledger), items: [{ step: 1, title: 'scaffold' }] });
+    for (let i = 0; i < 20; i++) fleet.reconcile(ledger, Date.now() + (i + 1) * 60_000);
+
+    const text = coder.transcript
+      .all()
+      .map((l) => l.text)
+      .join('\n');
+    assert.ok(!/work ledger moved/.test(text), 'it has its own step to finish');
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('the periodic check-in gives up rather than asking forever', async () => {
+  // Property 4, and the explicit requirement: "check up on the fleet
+  // regularly" must not become a machine that burns tokens describing a board
+  // nobody has touched. A step stuck in `claimed` produces no event, so the
+  // only way to notice is to look -- and after three looks that changed
+  // nothing, a human is what is needed, not a fourth.
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const notices: string[] = [];
+    const fleet = new Fleet({
+      cwd: process.cwd(),
+      mcpConfig: null,
+      onChange: (): void => {},
+      onNotice: (text) => notices.push(text),
+    });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+
+    // A step somebody took and never finished.
+    const items = ledger.postPlan({
+      postedBy: planner(ledger),
+      items: [{ step: 1, title: 'scaffold' }],
+    });
+    const step = items[0];
+    assert.ok(step !== undefined);
+    const coder = ledger.registerAgent({ name: 'coder-1' });
+    ledger.updateWorkItem({ id: step.id, state: 'claimed', assignee: coder.id, actor: coder.id });
+
+    const start = Date.now();
+    // The movement turn first, then hours of silence.
+    for (let i = 0; i < 24; i++) {
+      fleet.reconcile(ledger, start + i * CHECK_IN_MS);
+      await waitFor(() => !orchestrator.busy);
+    }
+
+    const checkIns = orchestrator.transcript
+      .all()
+      .filter((l) => l.kind === 'echo' && /has not moved for a while/.test(l.text)).length;
+    assert.equal(checkIns, MAX_QUIET_NUDGES, 'three looks, then stop');
+    const stalled = notices.filter((n) => /nothing left to try/.test(n));
+    assert.equal(stalled.length, 1, 'the developer is told once, and then left alone');
+    fleet.sessions().forEach((x) => x.dispose());
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('nothing in flight means no check-in at all', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({ cwd: process.cwd(), mcpConfig: null, onChange: (): void => {} });
+    const orchestrator = hired(fleet, ledger, s.script('orch.mjs', ECHO), 'orchestrator');
+    await waitFor(() => !orchestrator.busy);
+    fleet.reconcile(ledger);
+
+    // A plan with every step finished. There is nothing that could be stuck,
+    // so a check-in would be a turn spent confirming that nothing is wrong.
+    const items = ledger.postPlan({
+      postedBy: planner(ledger),
+      items: [{ step: 1, title: 'scaffold' }],
+    });
+    const step = items[0];
+    assert.ok(step !== undefined);
+    const coder = ledger.registerAgent({ name: 'coder-1' });
+    ledger.updateWorkItem({ id: step.id, state: 'done', result: 'shipped', actor: coder.id });
+
+    const start = Date.now();
+    for (let i = 0; i < 20; i++) {
+      fleet.reconcile(ledger, start + i * CHECK_IN_MS);
+      await waitFor(() => !orchestrator.busy);
+    }
+    const checkIns = orchestrator.transcript
+      .all()
+      .filter((l) => l.kind === 'echo' && /has not moved for a while/.test(l.text)).length;
+    assert.equal(checkIns, 0);
+    fleet.sessions().forEach((x) => x.dispose());
   } finally {
     s.done();
     ledger.close();
