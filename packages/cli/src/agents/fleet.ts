@@ -37,6 +37,14 @@ export const MAX_SESSIONS = 9;
 export interface FleetOptions {
   readonly cwd: string;
   readonly mcpConfig: string | null;
+  /** The ledger avise is watching, for recipes described on a command line. */
+  readonly ledgerDb?: string | null;
+  /**
+   * What the launch-time probe found wrong with the avise wiring, if
+   * anything. Quoted to the developer when an agent fails to register, so
+   * the notice names the cause instead of only the symptom.
+   */
+  readonly wiringError?: string | null;
   /** How many agent CLIs were found on PATH. For the empty state. */
   readonly installed?: number;
   readonly onChange: () => void;
@@ -65,17 +73,30 @@ export class Fleet {
   readonly installed: number;
   #sessions: Session[] = [];
   #mcpConfig: string | null;
+  #ledgerDb: string | null;
+  #wiringError: string | null;
   #onChange: () => void;
   #onNotice: ((text: string, level: 'ok' | 'warn' | 'error') => void) | undefined;
   #spawnFn: SessionOptions['spawnFn'];
   #nextHandle = 1;
   /** Sessions already reaped, so a reap is reported once and not every poll. */
   #reaped = new Set<string>();
+  /**
+   * Sessions already asked a second time to register, and sessions already
+   * given up on. Two sets rather than a counter because the two states need
+   * telling apart on every poll and there are exactly two: asked once, and
+   * reported to the developer. Nothing re-enters either, which is what bounds
+   * the chase at one extra turn per agent for the life of the session.
+   */
+  #reRegisterAsked = new Set<string>();
+  #reRegisterGaveUp = new Set<string>();
 
   constructor(opts: FleetOptions) {
     this.cwd = opts.cwd;
     this.installed = opts.installed ?? 0;
     this.#mcpConfig = opts.mcpConfig;
+    this.#ledgerDb = opts.ledgerDb ?? null;
+    this.#wiringError = opts.wiringError ?? null;
     this.#onChange = opts.onChange;
     this.#onNotice = opts.onNotice;
     this.#spawnFn = opts.spawnFn;
@@ -139,6 +160,7 @@ export class Fleet {
       model: req.model,
       cwd: this.cwd,
       mcpConfig: this.#mcpConfig,
+      ledgerDb: this.#ledgerDb,
       onChange: this.#onChange,
       ...(this.#spawnFn !== undefined ? { spawnFn: this.#spawnFn } : {}),
     });
@@ -167,6 +189,7 @@ export class Fleet {
    */
   reconcile(ledger: Ledger): void {
     this.#bind(ledger);
+    this.#chaseRegistration(ledger);
     this.#reap(ledger);
     this.#pumpMessages(ledger);
   }
@@ -197,6 +220,100 @@ export class Fleet {
         taken.add(match.id);
         this.#seedBoundary(ledger, session, match.id);
       }
+    }
+  }
+
+  /**
+   * Chase an agent that ran a whole turn without checking in.
+   *
+   * `#bind` reports this state honestly and then does nothing about it, and
+   * doing nothing about it is what made the failure expensive. An agent that
+   * never registers is not a cosmetic gap in a roster: it holds no claims, so
+   * the referee grants its scopes to somebody else; it has no row, so its
+   * boundary is unenforced; and it works perfectly throughout, reporting
+   * success to the developer the whole time. The one thing nobody gets is a
+   * referee.
+   *
+   * So: exactly one more prompt, then the truth to the developer.
+   *
+   *   1. The agent finishes a turn still unbound. It is asked once, in two
+   *      sentences, naming the exact name avise is waiting to see.
+   *   2. If the turn after that is still unbound, avise stops asking, says so
+   *      in the pane and in the log, and names the cause the launch probe
+   *      found if it found one.
+   *
+   * **It cannot loop, and the bound is structural rather than a limit.** A
+   * session enters `#reRegisterAsked` before the prompt is sent and never
+   * leaves it, so the second branch can fire at most once and the first at
+   * most once, per session, for the life of the process. There is no timer,
+   * no backoff and no counter to get wrong: an agent that ignores both turns
+   * is left alone, because a supervisor that keeps asking is just the
+   * acknowledgement loop again with a different subject line.
+   *
+   * Waiting for a finished turn matters. An agent mid-first-turn has not
+   * declined to register, it has not got there yet — avise asks for three
+   * initialisation calls before the task, and chasing during the turn that is
+   * making them would interrupt the thing it is waiting for.
+   */
+  #chaseRegistration(ledger: Ledger): void {
+    for (const session of this.#sessions) {
+      if (session.ledgerAgentId !== null || session.disposed) continue;
+      // Mid-turn, or no turn has finished yet: nothing has been declined.
+      // `ranATurn` rather than `stats.turns`, which counts turn-end events
+      // and is permanently zero for a `--cmd` agent -- gating on it would
+      // skip the chase for precisely the recipes avise understands least.
+      if (session.busy || !session.ranATurn) continue;
+      // A failed turn is a different problem with its own message, and the
+      // agent never got far enough to register. Chasing it would blame the
+      // agent for the environment.
+      if (session.state === 'failed' || session.state === 'exited') continue;
+
+      if (!this.#reRegisterAsked.has(session.handle)) {
+        this.#reRegisterAsked.add(session.handle);
+        session.askToRegister();
+        this.#onNotice?.(
+          `${session.name} finished a turn without registering with avise. Asked it once more.`,
+          'warn',
+        );
+        continue;
+      }
+
+      if (this.#reRegisterGaveUp.has(session.handle)) continue;
+      this.#reRegisterGaveUp.add(session.handle);
+
+      const cause =
+        this.#wiringError !== null
+          ? ` The launch check already found why: ${this.#wiringError}`
+          : this.#mcpConfig === null
+            ? ' No avise MCP server was configured for it, so it has no register_agent to call.'
+            : ' Run `avise doctor` to see whether the server it was given actually starts.';
+      session.note(
+        'avise is no longer waiting for this agent to register. Nothing it writes ' +
+          'is being refereed: it holds no claims, and its scopes are free for ' +
+          'another agent to take.',
+      );
+      this.#onNotice?.(
+        `${session.name} is running unrefereed: it never registered with avise.${cause}`,
+        'error',
+      );
+      try {
+        // Against the name, because there is no agent id -- that is the whole
+        // problem. `process.started` is logged the same way for the same
+        // reason, so the two line up in the log and the gap between them is
+        // finally something a reader can see rather than infer.
+        ledger.appendEvent(session.name, 'process.unregistered', {
+          handle: session.handle,
+          role: session.role?.id ?? null,
+          trust: session.trust,
+          recipe: session.recipe.id,
+          turns: session.stats.turns,
+          asked: true,
+          wiringError: this.#wiringError,
+        });
+      } catch {
+        // A failed audit write must not stop the fleet it is describing.
+      }
+      this.#onChange();
     }
   }
 

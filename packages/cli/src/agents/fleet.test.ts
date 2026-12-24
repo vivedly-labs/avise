@@ -636,3 +636,161 @@ test('shutdown with no ledger still stops the processes', async () => {
     s.done();
   }
 });
+
+// -------------------------------------------------- the registration watchdog
+//
+// The failure these cover is the most expensive one in the whole supervisor
+// and it used to be entirely silent. An agent that never registers holds no
+// claims, so the referee hands its files to somebody else; has no boundary
+// row, so nothing is enforced; and works perfectly throughout, reporting
+// success to the developer. This repository's own ledger carried eleven of
+// them — every agent launched at `read` trust, over four days — and the only
+// trace was a `process.started` event with no `agent.registered` beside it.
+//
+// Two properties are tested rather than one, and the second matters as much
+// as the first: the chase happens, and the chase is *bounded*. A supervisor
+// that keeps asking is the acknowledgement loop again with a different
+// subject line.
+
+/** Prints, exits 0, and never registers. What the eleven did. */
+const SILENT = `
+import { readFileSync } from 'node:fs';
+readFileSync(0, 'utf8');
+process.stdout.write('working, and not registering\\n');
+`;
+
+test('an agent that runs a turn without registering is asked exactly once more', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const notices: string[] = [];
+    const fleet = new Fleet({
+      cwd: process.cwd(),
+      mcpConfig: '/repo/.avise/mcp.json',
+      onChange: (): void => {},
+      onNotice: (text) => notices.push(text),
+    });
+    const r = fleet.spawn({
+      recipe: customRecipe(process.execPath, [s.script('silent.mjs', SILENT)]),
+      bin: process.execPath,
+      trust: 'read',
+      model: null,
+      prompt: 'go',
+    });
+    assert.ok(r.ok);
+    const sess = r.session;
+
+    await waitFor(() => sess.state === 'idle' && sess.ranATurn);
+
+    // First reconcile: the turn is over and the agent is unbound, so it is
+    // asked. Reconcile is called at the poll rate, so calling it repeatedly
+    // is exactly what production does.
+    fleet.reconcile(ledger);
+    await waitFor(() => sess.transcript.all().some((l) => /Call register_agent now/.test(l.text)));
+    const asks = sess.transcript
+      .all()
+      .filter((l) => /Call register_agent now/.test(l.text)).length;
+    assert.equal(asks, 1, 'the agent is told once, with the name avise is waiting for');
+
+    // The ask put the session back to work, and a chase while it is mid-turn
+    // would interrupt the very call it is waiting for. So the second branch
+    // cannot fire until that turn is over, which is what production's poll
+    // loop also waits for.
+    await waitFor(() => !sess.busy);
+
+    // Now avise stops asking and says so -- once, however many times the
+    // poll loop calls in.
+    for (let i = 0; i < 20; i++) fleet.reconcile(ledger);
+
+    const stillAsks = sess.transcript
+      .all()
+      .filter((l) => /Call register_agent now/.test(l.text)).length;
+    assert.equal(stillAsks, 1, 'twenty polls must not become twenty prompts');
+
+    const unrefereed = notices.filter((n) => /running unrefereed/.test(n));
+    assert.equal(unrefereed.length, 1, 'the developer is told once, not on every poll');
+
+    const events = ledger.events(0).filter((e) => e.type === 'process.unregistered');
+    assert.equal(events.length, 1, 'the gap is recorded, so it is visible after the fact');
+    assert.equal(events[0]?.actor, sess.name);
+
+    sess.dispose();
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('an agent that does register is never chased', async () => {
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const fleet = new Fleet({
+      cwd: process.cwd(),
+      mcpConfig: '/repo/.avise/mcp.json',
+      onChange: (): void => {},
+    });
+    const r = fleet.spawn({
+      recipe: customRecipe(process.execPath, [s.script('silent2.mjs', SILENT)]),
+      bin: process.execPath,
+      trust: 'read',
+      model: null,
+      prompt: 'go',
+    });
+    assert.ok(r.ok);
+    const sess = r.session;
+    // It registered during its turn, the way a working agent does.
+    ledger.registerAgent({ name: sess.name });
+    await waitFor(() => sess.state === 'idle' && sess.ranATurn);
+
+    for (let i = 0; i < 10; i++) fleet.reconcile(ledger);
+    assert.notEqual(sess.ledgerAgentId, null, 'it should have bound to its row');
+    const asks = sess.transcript
+      .all()
+      .filter((l) => /Call register_agent now/.test(l.text)).length;
+    assert.equal(asks, 0);
+    assert.equal(ledger.events(0).filter((e) => e.type === 'process.unregistered').length, 0);
+    sess.dispose();
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});
+
+test('an agent whose turn failed is not blamed for the environment', async () => {
+  // A crashed turn has its own error in the pane, and the agent never got far
+  // enough to register. Asking it to register would replace a useful message
+  // ("not logged in") with a misleading one.
+  const ledger = openLedger(':memory:');
+  const s = scratch();
+  try {
+    const notices: string[] = [];
+    const fleet = new Fleet({
+      cwd: process.cwd(),
+      mcpConfig: '/repo/.avise/mcp.json',
+      onChange: (): void => {},
+      onNotice: (text) => notices.push(text),
+    });
+    const r = fleet.spawn({
+      recipe: customRecipe(process.execPath, [s.script('crash.mjs', CRASH)]),
+      bin: process.execPath,
+      trust: 'read',
+      model: null,
+      prompt: 'go',
+    });
+    assert.ok(r.ok);
+    const sess = r.session;
+    await waitFor(() => sess.state === 'failed');
+
+    for (let i = 0; i < 10; i++) fleet.reconcile(ledger);
+    const asks = sess.transcript
+      .all()
+      .filter((l) => /Call register_agent now/.test(l.text)).length;
+    assert.equal(asks, 0, 'a failed turn is not a refusal to register');
+    assert.equal(notices.filter((n) => /running unrefereed/.test(n)).length, 0);
+    sess.dispose();
+  } finally {
+    s.done();
+    ledger.close();
+  }
+});

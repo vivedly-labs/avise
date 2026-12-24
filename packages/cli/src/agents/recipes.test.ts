@@ -201,6 +201,27 @@ test('codex avoids an approval prompt that a managed process cannot answer', () 
   assert.ok(all.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
 });
 
+test('codex is pointed at the ledger this run is using, not a hardcoded one', () => {
+  // Codex cannot read Claude's .mcp.json, so its server is described on the
+  // command line -- and it was described with the literal `.avise/ledger.db`
+  // whatever --db said. A run against a shared ledger therefore launched
+  // agents that registered into a private one and coordinated with nobody,
+  // while every process involved reported success.
+  const shared = CODEX_RECIPE.plan(
+    'codex',
+    req({ mcpConfig: '/repo/.avise/mcp.json', ledgerDb: '/shared/ledger.db' }),
+  );
+  const args = shared.argv.find((a) => a.startsWith('mcp_servers.avise.args=')) ?? '';
+  assert.ok(args.includes('/shared/ledger.db'), args);
+  assert.ok(!args.includes('.avise/ledger.db'), args);
+
+  // And a caller with nothing to say still gets the old default rather than
+  // an empty --db.
+  const fallback = CODEX_RECIPE.plan('codex', req({ mcpConfig: '/repo/.avise/mcp.json' }));
+  const fallbackArgs = fallback.argv.find((a) => a.startsWith('mcp_servers.avise.args=')) ?? '';
+  assert.ok(fallbackArgs.includes('.avise/ledger.db'), fallbackArgs);
+});
+
 test('a launched agent is told its own avise name, and told nobody is watching', () => {
   const plan = CLAUDE_RECIPE.plan('claude', req({ agentName: 'claude-9f2a' }));
   assert.equal(plan.env['AVISE_AGENT_NAME'], 'claude-9f2a');

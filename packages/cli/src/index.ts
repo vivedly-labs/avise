@@ -44,6 +44,16 @@ export {
   type RelayProbeOptions,
 } from './relay-doctor.js';
 export { AGENT_PROBES, detectAgents, type DetectedAgent } from './detect.js';
+export {
+  isMcpConfigError,
+  probeMcpServer,
+  readMcpServerCommand,
+  wiringFindings,
+  type McpConfigError,
+  type McpProbe,
+  type McpServerCommand,
+  type WiringFinding,
+} from './agents/preflight.js';
 export { installClaudeHook, installPreCommitHook } from './hooks.js';
 export { AVISE_MD, INCLUDE_LINE } from './avise-md.js';
 export type { Change } from './fsutil.js';

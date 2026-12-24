@@ -23,6 +23,12 @@ import { loadTeam, teamPath } from './team.js';
 import { runWatch } from './watch.js';
 import { describeRun } from './run-plan.js';
 import { describeAvailable } from './agents/fleet.js';
+import {
+  isMcpConfigError,
+  probeMcpServer,
+  readMcpServerCommand,
+  wiringFindings,
+} from './agents/preflight.js';
 import { BUILT_IN_AGENT_ROLES } from './agents/catalog.js';
 import { BUILT_IN_SKILLS } from './agents/skills.js';
 import {
@@ -45,7 +51,7 @@ import {
 } from './agents/profiles.js';
 import { setups } from './setups.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -610,11 +616,30 @@ switch (command) {
     // machine, or a path mangled by a shell/editor encoding conversion.
     const mcpConfig = ensureLocalMcpConfig(paths);
 
+    // Prove the server works before an agent is told to call it.
+    //
+    // This is cheap -- one short-lived child, once per run, before any agent
+    // starts -- and it is the difference between a developer reading "the
+    // avise MCP server exited 1: cannot find module" and reading nothing at
+    // all while an agent runs unrefereed and reports success. It never stops
+    // the run: the finding is carried into the view, which repeats it if an
+    // agent then fails to register.
+    const wiringError = await probeAgentWiring(paths, mcpConfig);
+    if (wiringError !== null) {
+      process.stderr.write(`avise: ${wiringError}\n`);
+      process.stderr.write(
+        '  Agents will be launched anyway, but nothing they write will be refereed.\n' +
+          '  Run `avise doctor` for the full check.\n',
+      );
+    }
+
     try {
       await runWatch({
         ledger: watchLedger,
         cwd: paths.repoRoot,
         mcpConfig,
+        ledgerDb: paths.dbPath,
+        wiringError,
         ...(paths.dbPath === ':memory:' ? {} : { projectRosterPath: `${paths.dbPath}.agents.json` }),
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
         ...(values['project-name'] !== undefined ? { projectName: values['project-name'] } : {}),
@@ -905,8 +930,27 @@ switch (command) {
     } catch (err) {
       ledgerError = (err as Error).message;
     }
+    // The one check that starts something. Everything else `doctor` reports
+    // is read off the disk; this establishes that the server avise hands a
+    // launched agent actually runs and offers register_agent, which is the
+    // failure that otherwise shows up only as an agent that works fine and
+    // is invisible to the referee.
+    const configPath = join(paths.aviseDir, 'mcp.json');
+    const entry = readMcpServerCommand(configPath);
+    const probe = isMcpConfigError(entry)
+      ? null
+      : await probeMcpServer({
+          command: entry.command,
+          args: entry.args,
+          cwd: paths.repoRoot,
+        });
+    const wiring = {
+      configPath,
+      findings: wiringFindings(configPath, entry, probe, paths.dbPath),
+    };
+
     try {
-      emit(doctor(ledger, ledgerError, { ...dbOpt }, ui()));
+      emit(doctor(ledger, ledgerError, { ...dbOpt, wiring }, ui()));
     } finally {
       ledger?.close();
     }
@@ -929,17 +973,54 @@ function openWatchLedger(dbPath: string): Ledger {
   }
 }
 
+/**
+ * One sentence on what is wrong with the agent wiring, or null.
+ *
+ * Collapsed to a single string because of where it goes: a stderr line
+ * before a full-screen view takes the terminal, and a notice in a pane two
+ * lines tall. `avise doctor` is where the whole finding list belongs, and
+ * this points at it rather than reproducing it.
+ */
+async function probeAgentWiring(
+  paths: ReturnType<typeof resolvePaths>,
+  configPath: string,
+): Promise<string | null> {
+  const entry = readMcpServerCommand(configPath);
+  if (isMcpConfigError(entry)) return entry.error;
+  const probe = await probeMcpServer({
+    command: entry.command,
+    args: entry.args,
+    cwd: paths.repoRoot,
+  });
+  const findings = wiringFindings(configPath, entry, probe, paths.dbPath);
+  const bad = findings.find((f) => f.level === 'error') ?? findings.find((f) => f.level === 'warn');
+  return bad === undefined ? null : bad.what;}
+
 function ensureLocalMcpConfig(paths: ReturnType<typeof resolvePaths>): string {
   ensureDbDir(paths.dbPath);
   const configPath = join(paths.aviseDir, 'mcp.json');
-  const dbArgument = relative(paths.repoRoot, paths.dbPath) || paths.dbPath;
+  // Absolute, deliberately, and this reverses an earlier choice.
+  //
+  // It was relative "so non-ASCII repository paths are safe", which the file
+  // itself disproves: `command` is already `process.execPath` and `args[0]` is
+  // already an absolute launcher path, so a config under
+  // `OneDrive/ドキュメント/` has carried non-ASCII absolute paths all along and
+  // both Claude Code and Codex read it without complaint.
+  //
+  // What relative actually bought was a path resolved against whatever cwd the
+  // agent CLI happens to spawn its MCP servers in. When that is not the
+  // repository root, the server opens -- or creates -- a different ledger, and
+  // the agent then registers perfectly into a file nobody is watching. avise
+  // shows it as "has not registered", the agent reports success, and the
+  // referee is a no-op for the whole run. `avise doctor` now catches that
+  // after the fact; this stops it being written in the first place.
+  const dbArgument = paths.dbPath;
   const config = {
     mcpServers: {
       avise: {
         // Invoke Node directly instead of an npm .cmd shim. MCP clients use
         // CreateProcess-style spawning, where a .cmd file is not executable.
-        // The installed package's argv[1] is under npm's global directory;
-        // the ledger remains relative so non-ASCII repository paths are safe.
+        // The installed package's argv[1] is under npm's global directory.
         command: process.execPath,
         args: [process.argv[1] ?? 'avise', 'mcp', '--db', dbArgument],
       },

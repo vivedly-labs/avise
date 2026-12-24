@@ -4,6 +4,7 @@ import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
 import { detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
+import type { WiringFinding } from './agents/preflight.js';
 import type { RelayDiagnosis } from './relay-doctor.js';
 import { plainUi, type Ui } from './ui/index.js';
 
@@ -427,6 +428,22 @@ export interface DoctorOptions {
     url: string;
     checks: readonly RelayDiagnosis[];
   };
+  /**
+   * What the agent-wiring probe found, passed in already run.
+   *
+   * Same split as `relay`, for the same reason: the probe starts a child
+   * process and speaks MCP to it, and `doctor` stays synchronous and
+   * testable without one. `bin.ts` runs it.
+   *
+   * This is the check that was missing when every read-trust agent avise
+   * launched failed to register and nothing anywhere said why. Every other
+   * check in here reads a file and reports what it says; this one is the
+   * only one that establishes the server actually starts.
+   */
+  wiring?: {
+    configPath: string;
+    findings: readonly WiringFinding[];
+  };
 }
 
 /** Two paths naming the same file, allowing for separator and case differences. */
@@ -626,6 +643,23 @@ export function doctor(
       });
     } else {
       found.push({ level: 'ok', what: `${agent.label}: configured in ${agent.configPath}` });
+    }
+  }
+
+  // --- the server avise hands to the agents it launches
+  //
+  // Distinct from the "agent configs" block above, and the difference is the
+  // whole point of the check. That block reads the config an agent was
+  // configured with by hand and reports what the file says. This one reports
+  // on the server avise writes for the agents it launches itself, and reports
+  // whether it actually runs.
+  if (opts.wiring !== undefined) {
+    for (const finding of opts.wiring.findings) {
+      found.push({
+        level: finding.level,
+        what: finding.what,
+        ...(finding.fix !== undefined ? { fix: finding.fix } : {}),
+      });
     }
   }
 
